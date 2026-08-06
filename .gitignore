@@ -216,3 +216,33 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ---------------------------------------------------------------------------
+# Market Analyzer
+#
+# Git has no trailing comments: a comment must be on its own line, or it
+# becomes part of the pattern and silently matches nothing.
+# ---------------------------------------------------------------------------
+
+# Personal trading data — never publish.
+# journal.db is your trade log; positions.json is your open book.
+journal.db
+journal.db-journal
+positions.json
+*.db-wal
+*.db-shm
+
+# Cached market data
+.cache/
+
+# Generated scan reports
+reports/
+
+# Tooling
+*.egg-info/
+.ruff_cache/
+.pytest_cache/
+
+# Local overrides
+config.local.yaml
+screens/local-*.yaml

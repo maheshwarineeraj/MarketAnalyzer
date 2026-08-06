@@ -1,0 +1,15 @@
+# Default screen: the full Nifty 500, gated by the liquidity pre-filter.
+name: nifty500
+label: Nifty 500
+description: >
+  Full Nifty 500 universe with a liquidity gate — market cap above ₹5,000 Cr
+  and median daily turnover above ₹10 Cr. This is the widest net; expect
+  2-4 minutes for a cold scan and most names to be eliminated at Layer 1 or 2.
+
+source: index
+index: NIFTY500
+
+overrides:
+  liquidity:
+    min_mcap_cr: 5000
+    min_turnover_cr: 10

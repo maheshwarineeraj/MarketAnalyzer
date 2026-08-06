@@ -1,0 +1,15 @@
+# Narrowest built-in screen. Useful as a fast sanity check of the pipeline,
+# but too small to rely on for daily idea generation — expect many zero-setup days.
+name: nifty50
+label: Nifty 50
+description: >
+  Nifty 50 only. Scans in about 10 seconds. Because only 50 names enter
+  Layer 1, a zero-setup result here is normal and not a signal about the market.
+
+source: index
+index: NIFTY50
+
+overrides:
+  liquidity:
+    min_mcap_cr: 0
+    min_turnover_cr: 0

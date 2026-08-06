@@ -1,1 +1,431 @@
-# MarketAnalyzer
+# Market Analyzer
+
+A modular market analysis toolkit for NSE equities.
+
+**Swing Scanner** is the first module: it pulls live data when triggered, runs
+every stock through the swing framework's five layers, ranks what survives, and
+gives the reasoning behind every check. Further analysis modules plug into the
+same core and dashboard.
+
+The swing framework's job is to say no most of the time. So is this tool's.
+
+```bash
+.venv/bin/analyzer scan --screen nifty500
+```
+
+---
+
+## ⚠️ Disclaimer
+
+**This is an experimental personal project. It is not investment advice.**
+
+- Nothing it produces is a buy or sell recommendation. It is a screening tool
+  that applies a fixed set of rules and shows its reasoning — the decisions
+  remain entirely yours.
+- The author is **not** a licensed financial adviser, and this software has not
+  been reviewed or endorsed by anyone who is.
+- Market data comes from free public endpoints. It may be delayed, incomplete,
+  adjusted differently than your broker, or simply wrong. Corporate actions,
+  suspensions and index changes may not be reflected.
+- The rules encode one particular reading of one trading framework, including
+  several judgement calls documented below. Other readings are defensible.
+- Past behaviour of any indicator says nothing about future results. **Trading
+  carries real risk of loss, including your entire capital.**
+- Provided as-is, with no warranty of any kind. You are solely responsible for
+  anything you do with it. Verify independently before risking money.
+
+---
+
+## Setup
+
+```bash
+uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -e ".[dev]"
+```
+
+Then set your account size in `config.yaml`:
+
+```yaml
+account:
+  size: 1000000        # your swing capital, in rupees
+```
+
+## Interfaces
+
+**CLI** — a ranked table plus a self-contained HTML report:
+
+```bash
+.venv/bin/analyzer scan --screen nifty500 --top 20 --open
+```
+
+**Dashboard** — sidebar navigation across the installed modules (Scanner,
+Journal, Positions) plus Screens and Settings, with a global regime banner,
+sortable tables and per-stock drilldown showing the full ranking breakdown:
+
+```bash
+.venv/bin/analyzer serve
+```
+
+Other commands:
+
+| Command | What it does |
+| --- | --- |
+| `analyzer regime` | Layer 0 only — the morning market check, in about a second |
+| `analyzer scan --detail` | Full layer-by-layer reasoning printed per stock |
+| `analyzer screens` | List available screens |
+| `analyzer journal add SYM --from-scan` | Record an entry, capturing all 23 fields |
+| `analyzer journal close ID --price X` | Record an exit |
+| `analyzer journal list` | Every trade, open and closed |
+| `analyzer journal stats` | The analysis the framework prescribes |
+| `analyzer clear-cache` | Drop cached prices and force a fresh pull |
+
+Useful flags: `--no-cache` (bypass the 15-minute price cache), `--json out.json`
+(raw result), `--account 2500000` (override sizing capital for one run).
+
+## Screens
+
+A screen is a named universe. Four ship with the tool; add your own by dropping
+a YAML file into `screens/` or using the dashboard's screen editor.
+
+| Screen | Universe | Liquidity gate |
+| --- | --- | --- |
+| `nifty500` (default) | Nifty 500 | mcap > ₹5,000 Cr, turnover > ₹10 Cr |
+| `nifty200` | Nifty 200 | mcap > ₹5,000 Cr, turnover > ₹5 Cr |
+| `nifty50` | Nifty 50 | none |
+| `my-watchlist` | Hand-picked symbols | none |
+
+A custom screen looks like this — copy `screens/my-watchlist.yaml`:
+
+```yaml
+name: my-momentum
+label: My Momentum List
+source: symbols          # or "index"
+symbols: [MARUTI, TITAN, POLYCAB, VOLTAMP]
+overrides:               # any config.yaml subtree can be overridden per screen
+  liquidity:
+    min_mcap_cr: 0
+    min_turnover_cr: 0
+```
+
+Symbols are plain NSE tickers. They do not have to be in any index — sector
+lookup falls back to NSE's 750-name total-market list.
+
+## Ranking — which setups get the slots
+
+The framework defines what qualifies and says nothing about how to choose among
+survivors. A Nifty 500 scan typically leaves ~140 qualifying setups for 5
+positions, so this rule drives most of the outcome.
+
+Four modes, set by `ranking.mode`:
+
+| Mode | What it orders by |
+| --- | --- |
+| `points` (default) | The 20-point scorecard below |
+| `composite` | 45% relative strength, 30% entry location, 25% confirmation, continuous 0–100 |
+| `quality` | The framework-quality score — how cleanly a setup passes |
+| `rs` | Pure relative strength |
+
+### The points scorecard — 20 points across five components
+
+| Component | Max | What earns more |
+| --- | --- | --- |
+| RS | 5 | Higher RS vs Nifty 3M (>15% → 5, down to 0–2% → 1) |
+| Location | 4 | Closer to the 20 EMA (0–3% → 4, down to 6–8% → 1) |
+| Structure | 3 | Wide clean stack → 3, thin stack → 2, recovering → 1 |
+| Momentum | 5 | RSI 2 (50–60 ideal) + ADX 2 (>25 with DI gap >5) + MACD 1 |
+| Volume | 3 | 2×+ average → 3, down to below average → 0 |
+
+Tiers: **16–20 top tier · 12–15 strong · 8–11 acceptable · below 8 skip.**
+
+Two rules sit above the score:
+
+- **A-setups outrank B-setups regardless of score.** Layer 4 classification is a
+  hard gate — an A scoring 12 ranks above a B scoring 15, because the score
+  ranks *within* a tier, not across it. Disable with
+  `ranking.a_setups_outrank_b: false`.
+- **Tiebreakers**, in order: higher RS → lower EMA band → higher ADX → larger
+  market cap.
+
+The bands are deliberately coarse so a score can be reproduced by hand from a
+journal row, which is what makes it auditable.
+
+### Three things to know about it
+
+Measured on a live Nifty 500 scan of 138 setups:
+
+- **RS saturates.** 50 setups scored the full 5/5, spanning +15.3% to +103.7%
+  actual RS. Tiebreaker #1 is "higher RS wins", so this largely self-corrects —
+  but only inside a tie group.
+- **Volume is the noisiest input.** Scored one session earlier, the volume
+  component would differ for **49%** of setups, averaging 0.84 of its 3 points.
+  It carries 15% of the score, so day-to-day ordering moves more than the
+  underlying setups do.
+- **Resolution is coarse**: 13 distinct scores across 138 setups, with 22
+  sharing the most common value. Below the top tier the tiebreakers, not the
+  score, do most of the ordering.
+
+None of that makes it wrong — the tiebreakers are part of the system and they
+resolve it. But `composite` is continuous and does not saturate, which is why
+both ship.
+
+**Every mode is recorded on every setup and written to the journal at entry**,
+so once you have closed trades, `journal stats` reports how each mode's
+top-ranked trades actually performed. That is what settles the question — not
+this README.
+
+## Journal
+
+The framework's own answer to most open questions: record every trade, then
+change rules from evidence. SQLite, one row per trade.
+
+```bash
+analyzer journal add SAREGAMA --from-scan     # captures all 23 fields
+analyzer journal close 1 --price 612 --reason "3x ATR target"
+analyzer journal stats
+```
+
+Logging from a scan captures every field the document lists — RS, EMA band,
+RSI, ADX, ±DI, MACD line and histogram, volume ratio, EMA stack, VIX and regime
+at entry — plus the rank each mode gave it. Logging manually leaves those empty,
+and such a trade cannot contribute to the signal analysis.
+
+`journal stats` reports win rate and average R by setup grade, which Layer 3
+signal actually predicted in *your* trades, whether the VIX filter helped or
+cost, whether entry location paid, which ranking mode predicted, and results by
+exit reason. Every number carries its sample size, and the analysis says plainly
+when there is too little data to conclude anything — under 10 closed trades it
+is noise, and under 20 any split is directional at best.
+
+With `journal.use_as_positions: true` (the default) open trades feed Layers 5A,
+5B and 5E directly and `positions.json` is ignored.
+
+## Positions
+
+If you prefer not to use the journal, set `journal.use_as_positions: false` and
+keep `positions.json` current instead:
+
+```json
+{"positions": [
+  {"symbol": "POLYCAB", "setup": "A", "entry_date": "2026-07-28",
+   "entry_price": 6800, "stop_price": 6450, "quantity": 28}
+]}
+```
+
+Sector is filled in automatically. With this in place the scanner enforces
+5A (position count vs the regime cap), 5B (max 2 per sector), and 5E (total open
+risk), and marks a setup **blocked** rather than tradeable when one fails.
+
+## How it reads the framework
+
+Every threshold lives in `config.yaml` — nothing that affects a pass/fail
+decision is hard-coded. Three places needed a judgement call, and each is
+configurable rather than silently decided:
+
+**1. Nifty above a flat or falling 50 DMA with calm VIX.** The regime table
+specifies Full Risk for "above a *rising* 50 DMA + VIX below 15" but does not
+cover a flat or falling MA with a calm VIX. Step 1 of the document resolves it
+— "50 DMA slope is flat/falling → market structure is weak, reduce risk" — so
+that case maps to **Half Risk**. The regime reasoning always names the rule that
+fired.
+
+**2. Price below the 20 EMA.** Check 2B's table only scores price *above* the
+20 EMA, and only hard-eliminates above 8%. A stock that has pulled back below
+its 20 EMA isn't addressed either way. Default is the strict reading —
+`structure.band_min: 0.0`, so price under the 20 EMA is a hard eliminate: the
+short-term trend anchor is gone and the entry location the framework wants no
+longer exists. Set it negative (e.g. `-4.0`) to allow pullbacks that far below,
+capped at B and flagged.
+
+**3. How many conditions a B-setup may have soft.** The B-setup checklist is
+satisfied by "two of three Layer 3 signals" plus an "intact OR recovering"
+stack — but the closing bullet describes a B as "**one** specific condition is
+failing but everything else is aligned". Those readings disagree. Default is the
+literal checklist (`classification.max_soft_conditions_for_B: 0`, no limit);
+set it to `1` for the strict reading. Either way each stock reports how many
+conditions sit short of a full pass, in the `Soft` column.
+
+**4. Regime sizing.** The VIX table calls Half Risk *"B-setups only, half
+position sizes"*. `regime.caps.*.size_multiplier` delivers the sizing half —
+an A-setup on a Half Risk day is sized at 1.0% × 0.5 = 0.5%, exactly a Full
+Risk B-setup. Capping only the aggregate would let a lone A-setup still take
+full size. The literal "B-setups only" reading — refusing the stronger setup
+while accepting the weaker one — is available via
+`regime.half_risk_rejects_a_setups`, default `false`, since it reads as a
+sizing instruction rather than a screening one.
+
+**5. RSI 40–45.** The framework marks this band *"✓ — only if other signals
+strong"*. That depends on ADX and MACD, which the RSI check cannot see in
+isolation, so it is settled after all three run. "Strong" is read as both at a
+full pass. On a live Nifty 500 scan, of 53 stocks in the band, 47 had ADX
+failing anyway — the strict-versus-loose reading separates only 3 names.
+
+### Extensions beyond the document
+
+Three checks the framework does not specify. Each is configurable, and the
+first can be switched off entirely for pure framework behaviour.
+
+**1Q — RS quality (`relative_strength.spike_filter`).** Layer 1 compares two
+endpoints and cannot tell a steady climb from twelve flat weeks plus one news
+gap. This removes the best 5-session block and re-checks whether the stock
+would still pass Layer 1 without it.
+
+It requires **two** conditions. Returns are lumpy by nature — dropping the best
+5 of 63 sessions drags most stocks negative, so on a live Nifty 500 scan the
+return test alone flagged 62% of setups. Requiring the block to also trade on
+≥2× average volume separates a news event from an ordinary good week, and
+brings that to 30%.
+
+**This is off by default (`action: off`) — shipped behaviour is pure
+framework.** Every other
+check in the framework tests *current state*; this one tests *provenance*, and
+provenance should not override clean current state. Measured on a live scan,
+`eliminate` removed 40 names that passed every framework check — but 38 already
+carried a soft condition the framework had flagged on its own, so the rule was
+mostly redundant, and the other 2 were clean setups with +DI leading strongly
+and a positive MACD histogram. A gap on real news followed by constructive
+holding is a textbook swing setup, not a reason to eliminate.
+
+`flag` caps the setup at B and states the reason, which is the framework's own
+idiom for "something is off here"; `eliminate` treats it as a Layer 1 failure.
+Both are available, but neither is on unless you turn it on.
+
+**Fragile checks.** The framework's tables are pass/fail, so RSI 45.03 and RSI
+58 both read as a clean tick. They are not the same bet. Any check clearing its
+threshold by less than a small tolerance (2 points for RSI and ADX, 0.5% for
+the EMA band) records the margin, says so in its reasoning, and raises a
+"passing narrowly" warning.
+
+**ADX trajectory.** The framework tests the ADX *level* only. A high ADX that
+is rolling over is a trend running out. The ADX check now reports whether it is
+rising or falling and from what. This is context — it does not change pass/fail.
+
+### Check states
+
+| State | Meaning |
+| --- | --- |
+| `✓` PASS | Full tick — counts toward an A-setup |
+| `~` PARTIAL | The framework's "✓ but caps at B" cases |
+| `✗` FAIL | Not met, but not disqualifying on its own |
+| `✗✗` HARD_FAIL | The framework's "hard eliminated" cases — stops immediately |
+
+### The quality score
+
+A 0–100 weighted composite measuring **how cleanly a setup passes** — not which
+one to take. It never overrides a framework pass/fail. Weights live in
+`config.yaml` under `scoring.weights` and must sum to 100.
+
+Three different numbers get called "score" in a tool like this, so they are
+named apart:
+
+| Name | What it is |
+| --- | --- |
+| `quality_score` | 0–100, how cleanly a setup passes the framework |
+| `rank_value` | the active ranking mode's value (0–20 for `points`) |
+| `Check.score` | one check's contribution to the quality score |
+
+### Mid-session scans
+
+The framework requires volume "confirmed at end of session", so during market
+hours no stock can be a confirmed A-setup. Rather than silently downgrading
+them, a stock meeting every other A condition is marked **`B*` / "A pending
+close"** and sorted to the top. Re-run after 15:30 IST to confirm.
+
+## Data
+
+| What | Source |
+| --- | --- |
+| OHLCV, Nifty 50 (`^NSEI`), India VIX (`^INDIAVIX`) | Yahoo Finance chart API |
+| Market cap, next earnings date | Yahoo Finance quote API |
+| Index constituents, sector classification | NSE published CSVs |
+
+No API keys. Yahoo blocks Python's default TLS fingerprint, so requests go
+through `curl_cffi` with a browser impersonation profile.
+
+Prices are back-adjusted for splits and dividends before any indicator runs —
+an unadjusted split gap would corrupt every moving average and the ATR.
+
+Two degradations are handled explicitly rather than silently: if the Yahoo quote
+endpoint refuses the request, market cap falls back to index-membership cap
+tiers and the scan warns that Layer 5C is unverified; if NSE is unreachable, a
+cached constituent list is used and flagged as stale.
+
+**Earnings dates are best-effort.** Yahoo's dates are not always accurate for
+NSE names. Layer 5C is a safety net — confirm on the exchange site before
+entering.
+
+## Tests
+
+```bash
+.venv/bin/python -m pytest tests/ -q
+```
+
+91 tests cover all eleven branches of the regime table, every layer check
+boundary, all five Layer 5 constraints, and the framework's own worked sizing
+example (₹10L account, 1% risk, ₹1,000 entry, ₹30 ATR → 166 shares). Indicators
+are validated against the `ta` package and an independent textbook Wilder loop.
+The extensions, the ranking engine and the journal analytics have their own
+tests, including the lumpiness control and a check that the ranking separates
+two names the quality score cannot.
+
+## Layout
+
+The split is deliberate: **`core/` knows nothing about swing trading.** Anything
+a second analysis module would also need lives there, so adding one does not
+mean forking the data layer.
+
+```
+config.yaml            every threshold, per-layer
+positions.json         open positions — feeds 5A, 5B, 5E
+screens/               one YAML per screen
+analyzer/
+  cli.py               command line
+  core/                shared infrastructure — no strategy logic
+    config.py          config + screen loading
+    datafeed.py        Yahoo client, caching, split adjustment
+    universe.py        NSE constituent lists, sectors, cap tiers
+    indicators.py      EMA/SMA/RSI/ADX/DI/MACD/ATR (Wilder smoothing)
+  swing/               the swing trading module
+    regime.py          Layer 0
+    evaluate.py        Layers 1-4 + the quality score
+    ranking.py         which setups get the slots
+    risk.py            Layer 5
+    scanner.py         orchestration
+    report.py          self-contained HTML
+  journal/             trade log — not swing-specific
+    store.py           SQLite storage
+    analytics.py       the analysis the framework prescribes
+    cli.py             journal subcommands
+  web/                 dashboard; its module registry drives the navigation
+reports/               generated HTML reports
+```
+
+## Adding another module
+
+Three things, and none of them touch the shell:
+
+1. **Logic** — a new package under `analyzer/`, using `core/` for data,
+   indicators and universe.
+2. **Navigation** — one entry in the registry in `web/app.py`:
+
+   ```python
+   MODULES = [{"id": "scan", "label": "Swing Scanner", "icon": "◎",
+               "group": "Trade", "description": "..."}]
+   PLANNED_MODULES = [{"id": "ipo", "label": "IPO Tracker", ...}]
+   ```
+
+3. **View** — one `VIEWS.<id>` object in `web/templates/index.html` with
+   `title` / `sub` / `actions` / `render`, plus its own API routes.
+
+Routing, navigation and the shared table/modal/sort helpers need no changes.
+`PLANNED_MODULES` renders greyed-out "soon" entries — IPO Tracker sits there
+now, since recently listed stocks have no 200 DMA and need their own rules
+rather than the swing framework's.
+
+The journal is module-agnostic on purpose: any module that produces entries can
+record them and be measured by the same R-multiple analytics.
+
+## Scope
+
+Screening, ranking, sizing and journalling. It does not place orders. Open positions are tracked for the Layer 5 caps but not managed: the
+framework's STOPS AND EXITS section — trailing to breakeven at 1× ATR, trailing
+below the swing low after 2× ATR, and the five exit triggers — is not
+implemented. Exit reasons are recorded when you close a trade by hand.

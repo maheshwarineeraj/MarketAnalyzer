@@ -1,0 +1,16 @@
+{
+  "_comment": "Template. Copy to positions.json and fill in your open positions. Only used when journal.use_as_positions is false \u2014 otherwise the journal is the source of truth. positions.json is gitignored.",
+  "positions": [
+    {
+      "symbol": "EXAMPLE",
+      "setup": "A",
+      "entry_date": "2026-07-28",
+      "entry_price": 1000.0,
+      "stop_price": 940.0,
+      "quantity": 166,
+      "sector": null,
+      "upgrade_trigger": null,
+      "_note": "Delete this example row once you have real positions."
+    }
+  ]
+}

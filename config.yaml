@@ -1,0 +1,306 @@
+# ============================================================================
+# Market Analyzer — configuration
+#
+# Every threshold from the framework document lives here. Nothing that affects
+# a pass/fail decision is hard-coded in the engine, so you can tune the system
+# from evidence (see the JOURNAL section of the framework) rather than editing
+# Python.
+# ============================================================================
+
+account:
+  # Total capital allocated to swing trading, in rupees.
+  size: 1000000
+
+  # Risk taken per trade, as a % of account. The framework suggests
+  # 1% for an A-setup and 0.5% for a B-setup.
+  risk_per_trade_pct:
+    A: 1.0
+    B: 0.5
+
+  # Framework 5D: below this market cap, shave position size to allow for
+  # gap risk in mid/small caps.
+  smallcap_mcap_cr: 10000
+  smallcap_haircut_pct: 15
+
+# ----------------------------------------------------------------------------
+# LAYER 0 — Market regime
+# ----------------------------------------------------------------------------
+regime:
+  nifty_symbol: "^NSEI"
+  vix_symbol: "^INDIAVIX"
+
+  nifty_ma_period: 50
+  # 50 DMA slope is judged by comparing it to its own value N sessions ago.
+  nifty_slope_lookback: 5
+
+  # VIX direction: today vs N sessions ago (framework says 3).
+  vix_direction_lookback: 3
+
+  vix_full_risk_below: 15
+  vix_half_risk_below: 20
+
+  # Position and risk caps per regime.
+  #
+  # size_multiplier scales the per-trade risk from 5D. The framework's VIX
+  # table calls for "full position sizes" below VIX 15 and "half position
+  # sizes" in the 15-20 band and when VIX is above 20 but falling. Without
+  # this, capping only the aggregate would still let a single A-setup take
+  # full size on a Half Risk day.
+  caps:
+    FULL_RISK:    { max_positions: 5, max_total_risk_pct: 5.0, size_multiplier: 1.0 }
+    HALF_RISK:    { max_positions: 3, max_total_risk_pct: 2.5, size_multiplier: 0.5 }
+    NO_NEW_LONGS: { max_positions: 0, max_total_risk_pct: 0.0, size_multiplier: 0.0 }
+
+  # The same table labels Half Risk "B-setups only, half position sizes".
+  # size_multiplier delivers the sizing half: an A-setup on a Half Risk day is
+  # sized at 1.0% x 0.5 = 0.5%, which is exactly a Full Risk B-setup.
+  #
+  # Read literally, "B-setups only" would ALSO mean refusing A-setups in Half
+  # Risk — declining the stronger setup while accepting the weaker one at the
+  # same risk. That reads as a sizing instruction rather than a screening one,
+  # so the default is false. Set true for the literal reading.
+  half_risk_rejects_a_setups: false
+
+# ----------------------------------------------------------------------------
+# LAYER 1 — Relative strength
+# ----------------------------------------------------------------------------
+relative_strength:
+  # 3 months ≈ 63 trading sessions.
+  lookback_sessions: 63
+  # RS must exceed this to pass. 0 = "positive" per the framework.
+  min_rs_pct: 0.0
+
+  # EXTENSION beyond the framework document — DIAGNOSTIC, not a gate.
+  #
+  # Layer 1 is a naked 3-month return differential and says nothing about HOW
+  # the return was earned. A stock that went nowhere for 12 weeks and then
+  # gapped on one news event shows the same RS as one that trended steadily.
+  # This removes the best contiguous block of `window_sessions` and re-checks
+  # whether the stock would still pass Layer 1 without it.
+  #
+  # It defaults to "flag" on purpose. Every other check in this framework tests
+  # CURRENT STATE — price against a moving average now, RSI now, ADX now. This
+  # one tests provenance, and provenance should not override clean current
+  # state. Measured on a live Nifty 500 scan, "eliminate" removed 40 names that
+  # passed every framework check; 38 of them already carried a soft condition
+  # the framework had flagged on its own, so the rule was mostly redundant. The
+  # other 2 were clean setups with +DI leading strongly and positive MACD —
+  # a gap on real news followed by constructive holding is a textbook swing
+  # setup, not a reason to eliminate.
+  #
+  # So: it caps the setup at B and states the reason, which is the framework's
+  # own idiom for "something is off here". Use it to inform the discretionary
+  # call, not to make it.
+  #
+  #   action: "off"       disabled — pure framework behaviour (DEFAULT)
+  #           "flag"      report it, cap the setup at B, do not eliminate
+  #           "eliminate" treat a spike-carried RS as a Layer 1 failure
+  spike_filter:
+    action: "off"
+    window_sessions: 5        # one trading week
+    # Trip only when the remaining return would fail Layer 1 outright, or when
+    # the single block accounts for more than this share of the total move.
+    max_share_of_move_pct: 80
+    # ...AND the block traded on outsized volume. Returns are naturally lumpy —
+    # removing the best 5 of 63 sessions drags almost any stock negative, so the
+    # return test alone flags roughly half the market. Requiring event-like
+    # volume is what separates a news gap from an ordinary good week.
+    # Measured against the average daily volume over the same lookback.
+    min_spike_vol_ratio: 2.0
+
+# ----------------------------------------------------------------------------
+# LAYER 2 — Structure and location
+# ----------------------------------------------------------------------------
+structure:
+  ema_fast: 20      # 20 EMA — short-term trend anchor
+  sma_mid: 50       # 50 SMA
+  sma_slow: 200     # 200 DMA — long-term trend line
+
+  # 2B — distance of price above the 20 EMA, in %.
+  band_ideal_max: 3.0       # 0-3%  ideal entry zone
+  band_acceptable_max: 6.0  # 3-6%  acceptable, A-setup still possible
+  band_borderline_max: 8.0  # 6-8%  B-setup only
+  # Above band_borderline_max -> hard eliminated (chasing).
+
+  # INTERPRETATION: the framework's table only scores price ABOVE the 20 EMA.
+  # A stock that has pulled back BELOW it is not addressed and is not on the
+  # hard-eliminate list, so this could go either way.
+  #
+  # Set to 0.0 — the strict reading of "price must be within 8% ABOVE the
+  # 20 EMA". Price under the 20 EMA is a hard eliminate: the short-term trend
+  # anchor has been lost, and the entry location the framework is looking for
+  # no longer exists.
+  #
+  # Set to a negative value (e.g. -4.0) to allow pullbacks that far below the
+  # 20 EMA, capped at a B-setup and flagged in the reasoning.
+  band_min: 0.0
+
+# ----------------------------------------------------------------------------
+# LAYER 3 — Momentum
+# ----------------------------------------------------------------------------
+momentum:
+  rsi_period: 14
+  rsi_weak_below: 40          # <40  no momentum
+  rsi_recovering_below: 45    # 40-45 recovering (partial)
+  rsi_healthy_max: 65         # 45-65 ideal
+  rsi_borderline_max: 70      # 65-70 partial, only if RSI is coming down
+  # >70 -> hard fail (overbought)
+  rsi_falling_lookback: 3     # "coming down from higher" = vs N sessions ago
+
+  adx_period: 14
+  adx_trend_exists: 20        # >20 trend exists (partial)
+  adx_strong: 25              # >25 strong trend (full pass)
+
+  macd_fast: 12
+  macd_slow: 26
+  macd_signal: 9
+  # "expanding" histogram = today's histogram > yesterday's
+  macd_hist_expanding_lookback: 1
+
+volume:
+  avg_period: 20
+  # A-setups require today's volume above the 20-session average.
+  require_above_avg_for_A: true
+
+# ----------------------------------------------------------------------------
+# LAYER 4 — Classification strictness
+# ----------------------------------------------------------------------------
+classification:
+  # The framework's B-setup checklist is satisfied by "two of three Layer 3
+  # signals" plus an "intact OR recovering" stack — but its closing bullet
+  # describes a B as "ONE specific condition is failing but everything else is
+  # aligned". Those two readings disagree: the checklist alone admits a stock
+  # with a recovering stack AND a borderline band AND a weak momentum signal.
+  #
+  # 0  = literal checklist reading (no limit on how many conditions are soft).
+  # 1  = strict reading — a B may have exactly one condition short of PASS.
+  # 2  = middle ground.
+  #
+  # Raise or lower this from your journal evidence, not from opinion. The
+  # number of soft conditions is always reported per stock either way.
+  max_soft_conditions_for_B: 0
+
+# ----------------------------------------------------------------------------
+# LAYER 5 — Portfolio and risk
+# ----------------------------------------------------------------------------
+portfolio:
+  max_per_sector: 2
+  atr_period: 14
+  atr_stop_multiple: 2.0
+  # 5C — block entry if results are due within this many trading sessions.
+  earnings_blackout_sessions: 2
+
+# ----------------------------------------------------------------------------
+# Liquidity pre-filter — applied before any layer runs, to keep illiquid
+# names out of the scan. Set either value to 0 to disable that check.
+# ----------------------------------------------------------------------------
+liquidity:
+  min_mcap_cr: 5000          # minimum market cap, ₹ crore
+  min_turnover_cr: 10        # minimum median daily turnover, ₹ crore
+  turnover_lookback: 20      # sessions used for the median turnover
+  # If market cap can't be fetched, treat the stock as: "pass" | "fail" | "flag"
+  # "flag" keeps it in the scan but marks the cap as unknown.
+  on_unknown_mcap: "flag"
+
+# ----------------------------------------------------------------------------
+# Scoring — a 0-100 composite used only to RANK setups within the A and B
+# buckets. It never overrides a pass/fail decision from the framework.
+# Weights must sum to 100.
+# ----------------------------------------------------------------------------
+scoring:
+  weights:
+    relative_strength: 20
+    ema_band: 20
+    ema_stack: 10
+    rsi: 15
+    adx: 15
+    macd: 15
+    volume: 5
+  # RS at or above this % scores full marks on the RS component.
+  rs_full_marks_pct: 15.0
+
+# ----------------------------------------------------------------------------
+# RANKING — which setups get the slots
+#
+# The framework defines what qualifies and says nothing about how to choose
+# among survivors. A Nifty 500 scan typically leaves ~140 qualifying setups for
+# 5 positions, so this rule drives most of the outcome.
+#
+#   points     the 20-point five-component scorecard
+#   composite  continuous 0-100: RS, entry location and confirmation
+#   quality    the framework-quality score above — how cleanly a setup passes
+#   rs         pure relative strength
+#
+# Note the quality score is a poor ranker: rs_full_marks_pct saturates at 15%,
+# and on a live scan 36% of survivors sat above it spanning +15% to +104% RS,
+# all scoring identically. It also puts 45 of 100 points on Layer 3, which
+# eliminated only 27 of 500 names.
+#
+# All three are recorded on every setup and written to the journal at entry, so
+# once you have closed trades the journal can tell you which one predicted.
+# ----------------------------------------------------------------------------
+ranking:
+  mode: "points"
+
+  # Layer 4 classification is a hard gate: an A-setup scoring 12 outranks a
+  # B-setup scoring 15, because the score ranks WITHIN a tier, not across it.
+  # Fill A-setup slots first. Set false to rank purely on score.
+  a_setups_outrank_b: true
+
+  # points — five components on a 0-20 scale, deliberately coarse so a score can be
+  # reproduced by hand from a journal row.
+  #   RS 5 · location 4 · structure 3 · momentum 5 (RSI 2 + ADX 2 + MACD 1) · volume 3
+  # Tiers: 16-20 top, 12-15 strong, 8-11 acceptable, below 8 skip.
+  points:
+    # [threshold, points], highest threshold first.
+    rs_bands: [[15, 5], [10, 4], [5, 3], [2, 2], [0, 1]]
+    # Ceilings — for location, lower is better.
+    location_ceilings: { ideal: 3.0, good: 5.0, ok: 6.0, borderline: 8.0 }
+    # 20 EMA to 50 SMA separation, as % of price, below which a clean stack
+    # counts as "thin" and scores 2 instead of 3.
+    thin_stack_pct: 1.0
+    di_gap_strong: 5.0
+    volume_bands: [[2.0, 3], [1.5, 2], [1.0, 1]]
+  composite:
+    weights:
+      relative_strength: 45   # the framework's core thesis
+      entry_location: 30      # proximity to the 20 EMA drives reward:risk
+      confirmation: 25        # ADX, DI spread, MACD, RSI zone
+    # RS uses a log curve: the gap between +10% and +30% counts for more than
+    # the gap between +80% and +100%, and nothing saturates until rs_full_marks.
+    rs_scale: 10
+    rs_full_marks: 60
+
+# ----------------------------------------------------------------------------
+# Data fetching
+# ----------------------------------------------------------------------------
+data:
+  history_range: "2y"        # enough for a 200 DMA plus warm-up
+  max_concurrency: 8
+  request_timeout: 30
+  max_retries: 3
+  cache_dir: ".cache"
+  # Price/indicator cache lifetime in minutes. During market hours keep this
+  # low; the scan is EOD-driven so 15 minutes is a reasonable default.
+  cache_ttl_minutes: 15
+  # Universe constituent lists change rarely.
+  universe_cache_ttl_hours: 24
+
+output:
+  reports_dir: "reports"
+  # Stocks that fail a layer are still recorded so you can see WHY.
+  # "none" | "eliminated" | "all"
+  include_in_report: "eliminated"
+
+# ----------------------------------------------------------------------------
+# JOURNAL
+#
+# The framework's own answer to most open questions: record every trade, then
+# change the rules from evidence rather than opinion. Stored as SQLite.
+#
+# When use_as_positions is true, open journal trades feed Layer 5A/5B/5E
+# directly and positions.json is ignored — one place to maintain instead of two.
+# ----------------------------------------------------------------------------
+journal:
+  path: "journal.db"
+  use_as_positions: true

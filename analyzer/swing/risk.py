@@ -1,0 +1,373 @@
+"""LAYER 5 — Portfolio and risk management.
+
+Runs after classification, before an order would be placed. Unlike Layers 1-4,
+these checks are portfolio-relative: the same stock can pass on a day when you
+hold nothing and fail on a day when you already hold two names in its sector.
+
+Position sizing is risk-based, never conviction-based:
+
+    stop      = entry - (atr_stop_multiple x ATR)
+    size      = (account x risk%) / (entry - stop)
+
+with a haircut below the small-cap market-cap threshold to allow for gap risk.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .evaluate import ELIMINATED, SETUP_A, Evaluation
+from ..core.universe import TIER_MICRO, TIER_SMALL
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class Position:
+    symbol: str
+    setup: str = "A"
+    entry_date: str = ""
+    entry_price: float = 0.0
+    stop_price: float = 0.0
+    quantity: int = 0
+    sector: str | None = None
+    upgrade_trigger: str | None = None
+
+    @property
+    def risk_amount(self) -> float:
+        """Rupees at risk if the stop fills."""
+        return max(self.entry_price - self.stop_price, 0.0) * self.quantity
+
+    def to_dict(self) -> dict:
+        return {
+            "symbol": self.symbol, "setup": self.setup, "entry_date": self.entry_date,
+            "entry_price": self.entry_price, "stop_price": self.stop_price,
+            "quantity": self.quantity, "sector": self.sector,
+            "upgrade_trigger": self.upgrade_trigger,
+            "risk_amount": round(self.risk_amount, 2),
+        }
+
+
+@dataclass
+class Portfolio:
+    positions: list[Position] = field(default_factory=list)
+    load_error: str | None = None
+
+    @property
+    def count(self) -> int:
+        return len(self.positions)
+
+    @property
+    def total_risk(self) -> float:
+        return sum(p.risk_amount for p in self.positions)
+
+    def sector_counts(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for p in self.positions:
+            key = p.sector or "Unclassified"
+            counts[key] = counts.get(key, 0) + 1
+        return counts
+
+    def holds(self, symbol: str) -> bool:
+        return any(p.symbol.upper() == symbol.upper() for p in self.positions)
+
+    def to_dict(self) -> dict:
+        return {
+            "count": self.count,
+            "total_risk": round(self.total_risk, 2),
+            "positions": [p.to_dict() for p in self.positions],
+            "sector_counts": self.sector_counts(),
+            "load_error": self.load_error,
+        }
+
+
+def portfolio_from_rows(rows: list[dict], sector_map: dict[str, str] | None = None
+                        ) -> Portfolio:
+    """Build a Portfolio from plain dicts — used by the journal-backed path."""
+    out = []
+    for r in rows:
+        sym = str(r.get("symbol", "")).strip().upper()
+        if not sym:
+            continue
+        out.append(Position(
+            symbol=sym,
+            setup=str(r.get("setup", "A")).upper(),
+            entry_date=str(r.get("entry_date", "")),
+            entry_price=float(r.get("entry_price") or 0),
+            stop_price=float(r.get("stop_price") or 0),
+            quantity=int(r.get("quantity") or 0),
+            sector=r.get("sector") or (sector_map or {}).get(sym),
+            upgrade_trigger=r.get("upgrade_trigger"),
+        ))
+    return Portfolio(positions=out)
+
+
+def load_portfolio(path: Path | str, sector_map: dict[str, str] | None = None) -> Portfolio:
+    """Read positions.json. A missing file means a flat book, not an error."""
+    path = Path(path)
+    if not path.exists():
+        return Portfolio()
+    try:
+        with open(path) as fh:
+            raw = json.load(fh)
+    except json.JSONDecodeError as exc:
+        return Portfolio(load_error=f"positions.json is not valid JSON: {exc}")
+
+    rows = raw.get("positions", []) if isinstance(raw, dict) else raw
+    out, problems = [], []
+    for i, r in enumerate(rows):
+        if not isinstance(r, dict):
+            continue
+        sym = str(r.get("symbol", "")).strip().upper()
+        # The shipped file carries an EXAMPLE row; ignore it rather than
+        # letting a placeholder consume a slot in the regime position cap.
+        if not sym or sym == "EXAMPLE":
+            continue
+        try:
+            p = Position(
+                symbol=sym,
+                setup=str(r.get("setup", "A")).upper(),
+                entry_date=str(r.get("entry_date", "")),
+                entry_price=float(r.get("entry_price") or 0),
+                stop_price=float(r.get("stop_price") or 0),
+                quantity=int(r.get("quantity") or 0),
+                sector=r.get("sector") or (sector_map or {}).get(sym),
+                upgrade_trigger=r.get("upgrade_trigger"),
+            )
+        except (TypeError, ValueError) as exc:
+            problems.append(f"row {i} ({sym}): {exc}")
+            continue
+        if p.entry_price and p.stop_price >= p.entry_price:
+            problems.append(
+                f"{sym}: stop ₹{p.stop_price:,.2f} is at or above entry "
+                f"₹{p.entry_price:,.2f} — open risk will read as zero"
+            )
+        out.append(p)
+
+    return Portfolio(positions=out,
+                     load_error="; ".join(problems) if problems else None)
+
+
+# ---------------------------------------------------------------------------
+
+def size_position(entry: float, atr: float, account: float, risk_pct: float,
+                  stop_multiple: float, haircut_pct: float = 0.0) -> dict[str, Any]:
+    """Framework 5D. Returns the sizing breakdown, not just a share count."""
+    stop = entry - stop_multiple * atr
+    risk_per_share = entry - stop
+    risk_budget = account * risk_pct / 100.0
+
+    if risk_per_share <= 0:
+        return {"error": "ATR is zero or negative — cannot size this position"}
+
+    raw_qty = risk_budget / risk_per_share
+    qty = int(math.floor(raw_qty * (1 - haircut_pct / 100.0)))
+
+    return {
+        "entry": round(entry, 2),
+        "stop": round(stop, 2),
+        "atr": round(atr, 2),
+        "stop_multiple": stop_multiple,
+        "risk_per_share": round(risk_per_share, 2),
+        "risk_pct": risk_pct,
+        "risk_budget": round(risk_budget, 2),
+        "haircut_pct": haircut_pct,
+        "quantity": max(qty, 0),
+        "capital_required": round(qty * entry, 2),
+        "capital_at_risk": round(qty * risk_per_share, 2),
+        # Framework STOPS AND EXITS section.
+        "breakeven_trigger": round(entry + atr, 2),
+        "target_3atr": round(entry + 3 * atr, 2),
+    }
+
+
+def apply(ev: Evaluation, regime, portfolio: Portfolio, cfg: dict,
+          earnings_sessions: int | None = None) -> None:
+    """Run Layer 5 for one evaluated stock and attach the result to `ev.risk`."""
+    if ev.setup == ELIMINATED:
+        return
+
+    acct = cfg["account"]
+    pf = cfg["portfolio"]
+    account = float(acct["size"])
+    base_risk_pct = float(acct["risk_per_trade_pct"][ev.setup])
+    # The framework sizes by setup grade AND by regime: "half position sizes"
+    # in Half Risk. Capping only the aggregate would still let a lone A-setup
+    # take full size on a half-risk day.
+    mult = float(getattr(regime, "size_multiplier", 1.0))
+    risk_pct = base_risk_pct * mult
+    blackout = int(pf["earnings_blackout_sessions"])
+
+    checks: list[dict[str, Any]] = []
+    blockers: list[str] = []
+
+    # Optional literal reading of "B-setups only" in the Half Risk regime.
+    if (ev.setup == SETUP_A and mult < 1.0
+            and cfg["regime"].get("half_risk_rejects_a_setups", False)):
+        blockers.append(
+            f"Layer 0: {regime.label} accepts B-setups only (config "
+            f"regime.half_risk_rejects_a_setups)"
+        )
+
+    # -- 5A position count ------------------------------------------------
+    cap = regime.max_positions
+    at_cap = portfolio.count >= cap
+    checks.append({
+        "id": "5A", "name": "Position count within regime cap",
+        "pass": not at_cap,
+        "value": f"{portfolio.count} open / {cap} allowed",
+        "detail": (f"At the {regime.label} cap — close a position before adding"
+                   if at_cap else
+                   f"Room for {cap - portfolio.count} more position(s) in {regime.label}"),
+    })
+    if at_cap:
+        blockers.append(f"5A: already holding {portfolio.count} of {cap} allowed positions")
+
+    # -- 5B sector concentration -----------------------------------------
+    max_sector = int(pf["max_per_sector"])
+    held = portfolio.sector_counts().get(ev.sector, 0)
+    sector_full = held >= max_sector
+    unclassified = ev.sector in (None, "", "Unclassified")
+    checks.append({
+        "id": "5B", "name": "Sector concentration",
+        "pass": not sector_full,
+        "value": f"{held} held in {ev.sector} / {max_sector} allowed",
+        "detail": (f"Already at the limit of {max_sector} in {ev.sector}"
+                   if sector_full else
+                   f"{ev.sector}: {held} of {max_sector} slots used"),
+        "warning": ("Sector is unclassified — this symbol is outside the NSE index "
+                    "lists, so the concentration cap cannot be enforced for it."
+                    if unclassified else None),
+    })
+    if sector_full:
+        blockers.append(f"5B: already holding {held} positions in {ev.sector}")
+
+    # -- 5C results blackout ---------------------------------------------
+    if earnings_sessions is None:
+        checks.append({
+            "id": "5C", "name": "Result date check", "pass": True,
+            "value": "no date available",
+            "detail": "No upcoming result date found. Confirm manually before entering.",
+            "warning": "Earnings date unknown — verify on the exchange site.",
+        })
+    else:
+        clear = earnings_sessions > blackout
+        checks.append({
+            "id": "5C", "name": "Result date check", "pass": clear,
+            "value": f"~{earnings_sessions} session(s) away",
+            "detail": (f"Results are ~{earnings_sessions} sessions away — outside the "
+                       f"{blackout}-session blackout" if clear else
+                       f"Results due in ~{earnings_sessions} session(s) — a gap either way "
+                       f"cannot be managed with a stop"),
+        })
+        if not clear:
+            blockers.append(f"5C: results due in ~{earnings_sessions} session(s)")
+
+    # -- 5D position sizing ----------------------------------------------
+    haircut = 0.0
+    cap_note = ""
+    threshold = float(acct["smallcap_mcap_cr"])
+    if ev.market_cap_cr is not None:
+        if ev.market_cap_cr < threshold:
+            haircut = float(acct["smallcap_haircut_pct"])
+            cap_note = (f"Market cap ₹{ev.market_cap_cr:,.0f} Cr is below "
+                        f"₹{threshold:,.0f} Cr — {haircut:.0f}% size haircut applied")
+    elif ev.cap_tier in (TIER_SMALL, TIER_MICRO):
+        haircut = float(acct["smallcap_haircut_pct"])
+        cap_note = (f"Market cap unavailable; index membership implies a "
+                    f"{ev.cap_tier}-cap — {haircut:.0f}% size haircut applied")
+
+    sizing = size_position(
+        entry=ev.snapshot.close,
+        atr=ev.snapshot.atr,
+        account=account,
+        risk_pct=risk_pct,
+        stop_multiple=float(pf["atr_stop_multiple"]),
+        haircut_pct=haircut,
+    )
+    if cap_note:
+        sizing["cap_note"] = cap_note
+    sizing["base_risk_pct"] = base_risk_pct
+    sizing["regime_multiplier"] = mult
+
+    if mult == 1.0:
+        risk_desc = f"Risk {risk_pct:g}% of ₹{account:,.0f}"
+    else:
+        risk_desc = (f"Risk {base_risk_pct:g}% x {mult:g} ({regime.label}) "
+                     f"= {risk_pct:g}% of ₹{account:,.0f}")
+
+    checks.append({
+        "id": "5D", "name": "Position sizing",
+        "pass": "error" not in sizing and sizing.get("quantity", 0) > 0,
+        "value": (f"{sizing.get('quantity', 0)} shares"
+                  if "error" not in sizing else sizing["error"]),
+        "detail": (f"{risk_desc} = ₹{sizing.get('risk_budget', 0):,.0f}; "
+                   f"stop ₹{sizing.get('stop', 0):,.2f} "
+                   f"({pf['atr_stop_multiple']}x ATR ₹{ev.snapshot.atr:,.2f} below entry); "
+                   f"₹{sizing.get('risk_per_share', 0):,.2f} risk per share"
+                   if "error" not in sizing else sizing["error"]),
+    })
+
+    # -- 5E total open risk ----------------------------------------------
+    new_risk = sizing.get("capital_at_risk", 0.0)
+    cur_risk = portfolio.total_risk
+    max_risk = account * regime.max_total_risk_pct / 100.0
+    projected = cur_risk + new_risk
+    within = projected <= max_risk
+    checks.append({
+        "id": "5E", "name": "Total open risk",
+        "pass": within,
+        "value": f"₹{projected:,.0f} / ₹{max_risk:,.0f}",
+        "detail": (f"Open risk ₹{cur_risk:,.0f} + this trade ₹{new_risk:,.0f} = "
+                   f"₹{projected:,.0f}, against the {regime.label} cap of "
+                   f"{regime.max_total_risk_pct}% (₹{max_risk:,.0f})"),
+    })
+    if not within:
+        blockers.append(
+            f"5E: total open risk would reach ₹{projected:,.0f} against a "
+            f"₹{max_risk:,.0f} cap"
+        )
+
+    # -- already held ------------------------------------------------------
+    if portfolio.holds(ev.symbol):
+        blockers.append(f"Already holding {ev.symbol}")
+        checks.append({
+            "id": "5F", "name": "Not already held", "pass": False,
+            "value": "already in the book",
+            "detail": f"{ev.symbol} is already an open position",
+        })
+
+    ev.risk = {
+        "checks": checks,
+        "sizing": sizing,
+        "blockers": blockers,
+        "tradeable": not blockers and regime.allows_new_entries,
+        "regime_blocks": not regime.allows_new_entries,
+    }
+    if not regime.allows_new_entries:
+        ev.risk["blockers"] = ([f"Layer 0: regime is {regime.label} — no new entries"]
+                               + blockers)
+
+
+def portfolio_health(portfolio: Portfolio, regime, cfg: dict) -> dict[str, Any]:
+    """Standalone portfolio view for the dashboard and CLI header."""
+    account = float(cfg["account"]["size"])
+    max_risk = account * regime.max_total_risk_pct / 100.0
+    over_sector = {s: n for s, n in portfolio.sector_counts().items()
+                   if n > int(cfg["portfolio"]["max_per_sector"])}
+    return {
+        "open_positions": portfolio.count,
+        "max_positions": regime.max_positions,
+        "slots_free": max(regime.max_positions - portfolio.count, 0),
+        "total_risk": round(portfolio.total_risk, 2),
+        "max_total_risk": round(max_risk, 2),
+        "risk_used_pct": (round(portfolio.total_risk / max_risk * 100, 1)
+                          if max_risk else None),
+        "over_concentrated_sectors": over_sector,
+        "load_error": portfolio.load_error,
+    }

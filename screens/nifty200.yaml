@@ -1,0 +1,15 @@
+# Large + midcap screen. Faster than Nifty 500, still broad enough to
+# produce setups on most days.
+name: nifty200
+label: Nifty 200
+description: >
+  Nifty 200 — large and midcap names. Roughly 30-60 seconds for a cold scan.
+  Liquidity gate is relaxed here because index membership already implies size.
+
+source: index
+index: NIFTY200
+
+overrides:
+  liquidity:
+    min_mcap_cr: 5000
+    min_turnover_cr: 5
