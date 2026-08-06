@@ -1,9 +1,11 @@
-"""FastAPI dashboard.
+"""HTTP API and static host for the dashboard.
 
-Scans run on a worker thread so the browser can poll progress instead of
-holding a request open for the duration of a 500-symbol sweep. Results are
-kept in memory keyed by scan id — this is a single-user local tool, so there
-is deliberately no database.
+Scans run on a worker thread so the browser can poll progress rather than hold
+a request open for a 500-symbol sweep. Results live in memory keyed by scan id,
+scoped to the user who started them.
+
+Every data endpoint resolves a ProfileContext first, so one user's journal,
+positions, screens and settings are never visible to another.
 """
 
 from __future__ import annotations
@@ -16,28 +18,34 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from ..swing import report as report_mod
-from ..core.config import (PROJECT_ROOT, Screen, list_screens,
-                      load_config, load_screen, save_screen)
-from ..journal import (EXIT_REASONS, Journal, JournalError, Trade, analyse,
-                       from_scan)
-from ..swing.scanner import Scanner, open_book
+from .. import __app_name__, __version__
+from ..auth import AuthError, Profile, User
+from ..core.config import Screen, save_screen
+from ..core.context import (ProfileContext, build_context, editable_schema,
+                            load_profile_screens, prune_overrides,
+                            resolve_screen)
 from ..core.universe import INDEX_FILES, Universe
+from ..journal import EXIT_REASONS, Journal, JournalError, Trade, analyse, from_scan
+from ..swing import report as report_mod
+from ..swing.scanner import Scanner, open_book
+from .deps import (SESSION_COOKIE, base_config, clear_session_cookie,
+                   client_agent, current_admin, current_context,
+                   current_profile, current_user, set_profile_cookie,
+                   set_session_cookie, store)
 
 log = logging.getLogger(__name__)
 
-app = FastAPI(title="Swing Scanner", docs_url="/api/docs")
+app = FastAPI(title=__app_name__, version=__version__, docs_url="/api/docs")
 
 _scans: dict[str, dict[str, Any]] = {}
 _lock = threading.Lock()
 
-
-def _cfg() -> dict:
-    return load_config()
+STATIC_DIR = Path(__file__).parent / "static"
 
 
 def _jsonable(obj: Any) -> Any:
@@ -46,13 +54,13 @@ def _jsonable(obj: Any) -> Any:
     Indicator values originate in pandas/numpy, so a comparison can yield
     np.bool_ or np.float64 and the JSON encoder rejects both. Fixing each leak
     at its source is right, but one stray value should not turn a completed
-    scan into a 500 — so the payload is normalised on the way out too.
+    scan into a 500.
     """
     if isinstance(obj, dict):
         return {k: _jsonable(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
         return [_jsonable(v) for v in obj]
-    item = getattr(obj, "item", None)          # numpy scalars expose .item()
+    item = getattr(obj, "item", None)
     if callable(item) and obj.__class__.__module__ == "numpy":
         return obj.item()
     return obj
@@ -61,6 +69,30 @@ def _jsonable(obj: Any) -> Any:
 # ---------------------------------------------------------------------------
 # Models
 # ---------------------------------------------------------------------------
+
+class Credentials(BaseModel):
+    username: str
+    password: str
+    display_name: str | None = None
+
+
+class PasswordChange(BaseModel):
+    current_password: str
+    new_password: str
+
+
+class ProfileIn(BaseModel):
+    slug: str
+    label: str = ""
+
+
+class ProfileRename(BaseModel):
+    label: str
+
+
+class SettingsIn(BaseModel):
+    overrides: dict[str, Any] = Field(default_factory=dict)
+
 
 class ScreenIn(BaseModel):
     name: str
@@ -86,9 +118,6 @@ class TradeIn(BaseModel):
     stop_price: float
     quantity: int
     notes: str | None = None
-    # When present, the full entry snapshot is captured from that scan's row
-    # rather than retyped — the journal's value depends on those fields being
-    # complete and accurate.
     scan_id: str | None = None
 
 
@@ -103,21 +132,43 @@ class CloseIn(BaseModel):
 # Scan worker
 # ---------------------------------------------------------------------------
 
-def _run_scan(scan_id: str, screen_name: str, no_cache: bool) -> None:
-    def progress(stage: str, done: int, total: int) -> None:
+# The funnel the UI animates. Order matters: it is the order stocks are tested.
+FUNNEL_STAGES = [
+    {"id": "universe", "label": "Universe",
+     "hint": "Symbols in the screen"},
+    {"id": "liquidity", "label": "Liquidity",
+     "hint": "Market cap and turnover gate"},
+    {"id": "layer1", "label": "Layer 1 · Relative strength",
+     "hint": "Outperforming Nifty over three months"},
+    {"id": "layer2", "label": "Layer 2 · Structure",
+     "hint": "Above the 200 DMA, near the 20 EMA, stack aligned"},
+    {"id": "layer3", "label": "Layer 3 · Momentum",
+     "hint": "RSI, ADX and MACD in agreement"},
+    {"id": "layer4", "label": "Layer 4 · Classification",
+     "hint": "Graded A or B"},
+    {"id": "layer5", "label": "Layer 5 · Risk",
+     "hint": "Position, sector and total-risk caps"},
+]
+
+
+def _run_scan(scan_id: str, screen_name: str, no_cache: bool,
+              ctx: ProfileContext) -> None:
+    def progress(stage: str, done: int, total: int,
+                 funnel: dict | None = None) -> None:
         with _lock:
             s = _scans.get(scan_id)
             if s:
-                s["stage"] = stage
-                s["done"] = done
-                s["total"] = total
+                s.update(stage=stage, done=done, total=total)
+                if funnel:
+                    s["funnel"] = funnel
 
     try:
-        cfg = _cfg()
-        screen = load_screen(screen_name)
-        result = Scanner(cfg).scan(screen, use_cache=not no_cache, progress=progress)
+        cfg = ctx.config
+        screen = resolve_screen(ctx, screen_name)
+        result = Scanner(cfg).scan(screen, use_cache=not no_cache,
+                                   progress=progress, ctx=ctx)
         include = cfg["output"]["include_in_report"]
-        path = report_mod.write(result, PROJECT_ROOT / cfg["output"]["reports_dir"], include)
+        path = report_mod.write(result, ctx.reports_dir, include)
         with _lock:
             _scans[scan_id].update(
                 status="done", stage="Done",
@@ -128,26 +179,233 @@ def _run_scan(scan_id: str, screen_name: str, no_cache: bool) -> None:
     except Exception as exc:
         log.exception("scan failed")
         with _lock:
-            _scans[scan_id].update(
-                status="error", stage="Failed",
-                error=str(exc), trace=traceback.format_exc(),
-            )
+            _scans[scan_id].update(status="error", stage="Failed",
+                                   error=str(exc), trace=traceback.format_exc())
+
+
+def _owned_scan(scan_id: str, user: User) -> dict:
+    with _lock:
+        s = _scans.get(scan_id)
+    # A scan belonging to someone else is reported as missing, not forbidden —
+    # existence itself is not something to leak.
+    if s is None or s.get("user_id") != user.id:
+        raise HTTPException(404, "No such scan")
+    return s
 
 
 # ---------------------------------------------------------------------------
-# API
+# Bootstrap + auth
 # ---------------------------------------------------------------------------
 
-@app.get("/api/screens")
-def api_screens() -> dict:
+@app.get("/api/bootstrap")
+def api_bootstrap() -> dict:
+    """Everything the client needs before it can render anything."""
     return {
-        "screens": [s.to_dict() for s in list_screens()],
-        "indices": sorted(INDEX_FILES),
+        "app": {"name": __app_name__, "version": __version__},
+        "needs_setup": not store().has_users,
+        "funnel_stages": FUNNEL_STAGES,
+        "modules": MODULES,
+        "planned_modules": PLANNED_MODULES,
     }
 
 
+@app.post("/api/auth/setup")
+def api_setup(body: Credentials, response: Response, request: Request) -> dict:
+    s = store()
+    if s.has_users:
+        raise HTTPException(409, "Setup has already been completed")
+    try:
+        user = s.create_user(body.username, body.password, body.display_name)
+    except AuthError as exc:
+        raise HTTPException(400, str(exc))
+    set_session_cookie(response, s.create_session(user.id, client_agent(request)))
+    profiles = s.list_profiles(user.id)
+    set_profile_cookie(response, profiles[0].id)
+    return {"user": user.to_dict(), "profiles": [p.to_dict() for p in profiles]}
+
+
+@app.post("/api/auth/login")
+def api_login(body: Credentials, response: Response, request: Request) -> dict:
+    s = store()
+    try:
+        user = s.authenticate(body.username, body.password)
+    except AuthError as exc:
+        raise HTTPException(401, str(exc))
+    set_session_cookie(response, s.create_session(user.id, client_agent(request)))
+    profiles = s.list_profiles(user.id)
+    if profiles:
+        set_profile_cookie(response, profiles[0].id)
+    return {"user": user.to_dict(), "profiles": [p.to_dict() for p in profiles]}
+
+
+@app.post("/api/auth/logout")
+def api_logout(request: Request, response: Response) -> dict:
+    store().destroy_session(request.cookies.get(SESSION_COOKIE))
+    clear_session_cookie(response)
+    return {"ok": True}
+
+
+@app.get("/api/auth/me")
+def api_me(user: User = Depends(current_user),
+           profile: Profile = Depends(current_profile)) -> dict:
+    return {
+        "user": user.to_dict(),
+        "profiles": [p.to_dict() for p in store().list_profiles(user.id)],
+        "active_profile": profile.to_dict(),
+    }
+
+
+@app.post("/api/auth/password")
+def api_change_password(body: PasswordChange,
+                        user: User = Depends(current_user)) -> dict:
+    s = store()
+    try:
+        s.authenticate(user.username, body.current_password)
+        s.set_password(user.id, body.new_password)
+    except AuthError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True}
+
+
+# --- user administration ---------------------------------------------------
+
+@app.get("/api/users")
+def api_users(_: User = Depends(current_admin)) -> dict:
+    return {"users": [u.to_dict() for u in store().list_users()]}
+
+
+@app.post("/api/users")
+def api_create_user(body: Credentials, _: User = Depends(current_admin)) -> dict:
+    try:
+        u = store().create_user(body.username, body.password,
+                                body.display_name, is_admin=False)
+    except AuthError as exc:
+        raise HTTPException(400, str(exc))
+    return u.to_dict()
+
+
+@app.delete("/api/users/{user_id}")
+def api_delete_user(user_id: int, admin: User = Depends(current_admin)) -> dict:
+    if user_id == admin.id:
+        raise HTTPException(400, "You cannot delete your own account")
+    try:
+        store().delete_user(user_id)
+    except AuthError as exc:
+        raise HTTPException(400, str(exc))
+    return {"deleted": user_id}
+
+
+# ---------------------------------------------------------------------------
+# Profiles
+# ---------------------------------------------------------------------------
+
+@app.get("/api/profiles")
+def api_profiles(user: User = Depends(current_user),
+                 active: Profile = Depends(current_profile)) -> dict:
+    return {"profiles": [p.to_dict() for p in store().list_profiles(user.id)],
+            "active_id": active.id}
+
+
+@app.post("/api/profiles")
+def api_create_profile(body: ProfileIn, response: Response,
+                       user: User = Depends(current_user)) -> dict:
+    try:
+        p = store().create_profile(user.id, body.slug, body.label or body.slug)
+    except AuthError as exc:
+        raise HTTPException(400, str(exc))
+    set_profile_cookie(response, p.id)
+    return p.to_dict()
+
+
+@app.post("/api/profiles/{profile_id}/activate")
+def api_activate_profile(profile_id: int, response: Response,
+                         user: User = Depends(current_user)) -> dict:
+    p = store().get_profile(user.id, profile_id)
+    if p is None:
+        raise HTTPException(404, "No such profile")
+    set_profile_cookie(response, p.id)
+    return p.to_dict()
+
+
+@app.patch("/api/profiles/{profile_id}")
+def api_rename_profile(profile_id: int, body: ProfileRename,
+                       user: User = Depends(current_user)) -> dict:
+    try:
+        return store().rename_profile(user.id, profile_id, body.label).to_dict()
+    except AuthError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.delete("/api/profiles/{profile_id}")
+def api_delete_profile(profile_id: int,
+                       user: User = Depends(current_user)) -> dict:
+    try:
+        store().delete_profile(user.id, profile_id)
+    except AuthError as exc:
+        raise HTTPException(400, str(exc))
+    return {"deleted": profile_id}
+
+
+# ---------------------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------------------
+
+def _resolve(cfg: dict, path: list[str]) -> Any:
+    cur: Any = cfg
+    for k in path:
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(k)
+    return cur
+
+
+@app.get("/api/settings")
+def api_settings(profile: Profile = Depends(current_profile),
+                 ctx: ProfileContext = Depends(current_context)) -> dict:
+    schema = editable_schema(base_config())
+    return {
+        "schema": schema,
+        "overrides": profile.overrides,
+        "effective": {f["key"]: _resolve(ctx.config, f["path"])
+                      for g in schema for f in g["fields"]},
+        "profile": profile.to_dict(),
+    }
+
+
+@app.put("/api/settings")
+def api_save_settings(body: SettingsIn, user: User = Depends(current_user),
+                      profile: Profile = Depends(current_profile)) -> dict:
+    pruned = prune_overrides(body.overrides)
+    # Validate by building a context: an override that breaks an invariant
+    # fails here rather than skewing every later scan.
+    try:
+        build_context(user.id, profile.id, profile.slug,
+                      store().profile_dir(user.id, profile.slug),
+                      overrides=pruned, base=base_config())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return store().set_overrides(user.id, profile.id, pruned).to_dict()
+
+
+@app.post("/api/settings/reset")
+def api_reset_settings(user: User = Depends(current_user),
+                       profile: Profile = Depends(current_profile)) -> dict:
+    return store().set_overrides(user.id, profile.id, {}).to_dict()
+
+
+# ---------------------------------------------------------------------------
+# Screens
+# ---------------------------------------------------------------------------
+
+@app.get("/api/screens")
+def api_screens(ctx: ProfileContext = Depends(current_context)) -> dict:
+    return {"screens": [s.to_dict() for s in load_profile_screens(ctx)],
+            "indices": sorted(INDEX_FILES)}
+
+
 @app.post("/api/screens")
-def api_save_screen(body: ScreenIn) -> dict:
+def api_save_screen(body: ScreenIn,
+                    ctx: ProfileContext = Depends(current_context)) -> dict:
     if body.source not in ("index", "symbols"):
         raise HTTPException(400, "source must be 'index' or 'symbols'")
     if body.source == "index" and not body.index:
@@ -166,134 +424,104 @@ def api_save_screen(body: ScreenIn) -> dict:
 
     screen = Screen(
         name=body.name.strip().lower().replace(" ", "-"),
-        label=body.label or body.name,
-        description=body.description,
-        source=body.source,
-        index=body.index,
+        label=body.label or body.name, description=body.description,
+        source=body.source, index=body.index,
         symbols=[s.strip().upper() for s in body.symbols if s.strip()],
         overrides=overrides,
     )
     try:
-        path = save_screen(screen)
+        # Written into the profile's own directory, never the shared one.
+        path = save_screen(screen, ctx.screens_dir)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     return {"saved": screen.name, "path": str(path)}
 
 
 @app.delete("/api/screens/{name}")
-def api_delete_screen(name: str) -> dict:
-    # Only touch files inside screens/, and never a name with path separators.
+def api_delete_screen(name: str,
+                      ctx: ProfileContext = Depends(current_context)) -> dict:
     if "/" in name or "\\" in name or ".." in name:
         raise HTTPException(400, "invalid screen name")
-    path = (PROJECT_ROOT / "screens" / f"{name}.yaml").resolve()
-    if not str(path).startswith(str((PROJECT_ROOT / "screens").resolve())):
+    path = (ctx.screens_dir / f"{name}.yaml").resolve()
+    if not str(path).startswith(str(ctx.screens_dir.resolve())):
         raise HTTPException(400, "invalid screen name")
     if not path.exists():
-        raise HTTPException(404, f"screen '{name}' not found")
+        raise HTTPException(404, f"'{name}' is a built-in screen, not one of "
+                                 f"yours — built-ins cannot be deleted")
     path.unlink()
     return {"deleted": name}
 
 
+# ---------------------------------------------------------------------------
+# Regime, positions, scanning
+# ---------------------------------------------------------------------------
+
 @app.get("/api/regime")
-def api_regime() -> dict:
-    cfg = _cfg()
+def api_regime(ctx: ProfileContext = Depends(current_context)) -> dict:
     try:
-        return Scanner(cfg).regime().to_dict()
+        return Scanner(ctx.config).regime().to_dict()
     except Exception as exc:
         raise HTTPException(503, f"Could not evaluate the market regime: {exc}")
 
 
 @app.get("/api/positions")
-def api_positions() -> dict:
-    cfg = _cfg()
-    sectors = Universe(cfg).sector_map()
-    pf = open_book(cfg, sectors)
-    d = pf.to_dict()
-    d["source"] = ("journal" if (cfg.get("journal", {}) or {}).get("use_as_positions")
-                   else "positions.json")
+def api_positions(ctx: ProfileContext = Depends(current_context)) -> dict:
+    sectors = Universe(ctx.config).sector_map()
+    d = open_book(ctx.config, sectors, ctx).to_dict()
+    d["source"] = ("journal" if (ctx.config.get("journal", {}) or {})
+                   .get("use_as_positions") else "positions.json")
     return d
 
 
-@app.get("/api/config")
-def api_config() -> dict:
-    cfg = _cfg()
-    return {
-        "account_size": cfg["account"]["size"],
-        "risk_per_trade_pct": cfg["account"]["risk_per_trade_pct"],
-        "liquidity": cfg["liquidity"],
-        "ranking": cfg.get("ranking", {}),
-        "regime_caps": cfg["regime"]["caps"],
-        "structure": cfg["structure"],
-        "momentum": cfg["momentum"],
-        "portfolio": cfg["portfolio"],
-        "spike_filter": cfg["relative_strength"].get("spike_filter", {}),
-        "max_soft_conditions_for_B":
-            cfg.get("classification", {}).get("max_soft_conditions_for_B", 0),
-        "journal": cfg.get("journal", {}),
-    }
-
-
 @app.post("/api/scan")
-def api_scan(body: ScanIn) -> dict:
+def api_scan(body: ScanIn, user: User = Depends(current_user),
+             ctx: ProfileContext = Depends(current_context)) -> dict:
     try:
-        load_screen(body.screen)
+        resolve_screen(ctx, body.screen)
     except FileNotFoundError as exc:
         raise HTTPException(404, str(exc))
 
     scan_id = uuid.uuid4().hex[:12]
     with _lock:
         _scans[scan_id] = {
-            "id": scan_id, "status": "running", "stage": "Starting",
-            "done": 0, "total": 0, "screen": body.screen,
+            "id": scan_id, "user_id": user.id, "profile_id": ctx.profile_id,
+            "status": "running", "stage": "Starting", "done": 0, "total": 0,
+            "screen": body.screen, "funnel": {},
             "started": datetime.now().isoformat(timespec="seconds"),
         }
-        # Keep memory bounded on a long-running server.
-        for old in sorted(_scans, key=lambda k: _scans[k]["started"])[:-10]:
-            _scans.pop(old, None)
-
-    threading.Thread(target=_run_scan, args=(scan_id, body.screen, body.no_cache),
-                     daemon=True).start()
+    threading.Thread(target=_run_scan, daemon=True,
+                     args=(scan_id, body.screen, body.no_cache, ctx)).start()
     return {"scan_id": scan_id}
 
 
 @app.get("/api/scan/{scan_id}")
-def api_scan_status(scan_id: str) -> JSONResponse:
-    with _lock:
-        s = _scans.get(scan_id)
-        if not s:
-            raise HTTPException(404, "unknown scan id")
-        # Progress polls should not ship the whole result payload every second.
-        light = {k: v for k, v in s.items() if k not in ("result", "trace")}
-        light["has_result"] = "result" in s
-    return JSONResponse(_jsonable(light))
+def api_scan_status(scan_id: str, user: User = Depends(current_user)) -> dict:
+    s = _owned_scan(scan_id, user)
+    return _jsonable({k: v for k, v in s.items()
+                      if k not in ("result", "trace", "user_id")})
 
 
 @app.get("/api/scan/{scan_id}/result")
-def api_scan_result(scan_id: str) -> JSONResponse:
-    with _lock:
-        s = _scans.get(scan_id)
-        if not s:
-            raise HTTPException(404, "unknown scan id")
-        if s["status"] == "error":
-            raise HTTPException(500, s.get("error", "scan failed"))
-        if "result" not in s:
-            raise HTTPException(409, "scan is still running")
-        return JSONResponse(_jsonable(s["result"]))
+def api_scan_result(scan_id: str,
+                    user: User = Depends(current_user)) -> JSONResponse:
+    s = _owned_scan(scan_id, user)
+    if s["status"] != "done":
+        raise HTTPException(409, f"Scan is {s['status']}")
+    return JSONResponse(_jsonable(s["result"]))
 
 
 # ---------------------------------------------------------------------------
 # Journal
 # ---------------------------------------------------------------------------
 
-def _journal() -> Journal:
-    cfg = _cfg()
-    j = cfg.get("journal", {}) or {}
-    return Journal(PROJECT_ROOT / j.get("path", "journal.db"))
+def _journal(ctx: ProfileContext) -> Journal:
+    return Journal(ctx.journal_path)
 
 
 @app.get("/api/journal/trades")
-def api_trades(status: str = "all", symbol: str | None = None) -> dict:
-    trades = _journal().list(status=status, symbol=symbol)
+def api_trades(status: str = "all", symbol: str | None = None,
+               ctx: ProfileContext = Depends(current_context)) -> dict:
+    trades = _journal(ctx).list(status=status, symbol=symbol)
     return {
         "trades": [t.to_dict() for t in trades],
         "exit_reasons": EXIT_REASONS,
@@ -307,14 +535,15 @@ def api_trades(status: str = "all", symbol: str | None = None) -> dict:
 
 
 @app.post("/api/journal/trades")
-def api_add_trade(body: TradeIn) -> dict:
-    jr = _journal()
-
-    row = None
+def api_add_trade(body: TradeIn, user: User = Depends(current_user),
+                  ctx: ProfileContext = Depends(current_context)) -> dict:
+    jr = _journal(ctx)
+    row = result = None
     if body.scan_id:
         with _lock:
             s = _scans.get(body.scan_id)
-            result = s.get("result") if s else None
+            if s and s.get("user_id") == user.id:
+                result = s.get("result")
         if result:
             row = next((e for e in result["a_setups"] + result["b_setups"]
                         if e["symbol"] == body.symbol.upper()), None)
@@ -326,12 +555,10 @@ def api_add_trade(body: TradeIn) -> dict:
         trade.capital_at_risk = round(
             max(body.entry_price - body.stop_price, 0) * body.quantity, 2)
     else:
-        trade = Trade(
-            symbol=body.symbol.upper(), setup=body.setup.upper(),
-            entry_date=body.entry_date or date.today().isoformat(),
-            entry_price=body.entry_price, stop_price=body.stop_price,
-            quantity=body.quantity,
-        )
+        trade = Trade(symbol=body.symbol.upper(), setup=body.setup.upper(),
+                      entry_date=body.entry_date or date.today().isoformat(),
+                      entry_price=body.entry_price, stop_price=body.stop_price,
+                      quantity=body.quantity)
     if body.notes:
         trade.notes = body.notes
 
@@ -344,59 +571,78 @@ def api_add_trade(body: TradeIn) -> dict:
 
 
 @app.post("/api/journal/trades/{trade_id}/close")
-def api_close_trade(trade_id: int, body: CloseIn) -> dict:
+def api_close_trade(trade_id: int, body: CloseIn,
+                    ctx: ProfileContext = Depends(current_context)) -> dict:
     try:
-        t = _journal().close(trade_id, exit_price=body.exit_price,
-                             exit_date=body.exit_date, exit_reason=body.exit_reason,
-                             notes=body.notes)
+        t = _journal(ctx).close(trade_id, exit_price=body.exit_price,
+                                exit_date=body.exit_date,
+                                exit_reason=body.exit_reason, notes=body.notes)
     except JournalError as exc:
         raise HTTPException(400, str(exc))
     return t.to_dict()
 
 
 @app.delete("/api/journal/trades/{trade_id}")
-def api_delete_trade(trade_id: int) -> dict:
-    if not _journal().delete(trade_id):
+def api_delete_trade(trade_id: int,
+                     ctx: ProfileContext = Depends(current_context)) -> dict:
+    if not _journal(ctx).delete(trade_id):
         raise HTTPException(404, f"no trade with id {trade_id}")
     return {"deleted": trade_id}
 
 
 @app.get("/api/journal/stats")
-def api_journal_stats() -> dict:
-    return analyse(_journal())
+def api_journal_stats(ctx: ProfileContext = Depends(current_context)) -> dict:
+    return analyse(_journal(ctx))
 
 
 # ---------------------------------------------------------------------------
 # Module registry — what the shell renders in its navigation.
 #
-# Future engines (IPO tracking, additional rule engines) register here and the
-# UI picks them up without any change to its shell or routing.
+# A new analysis module needs one entry here plus its own view; the shell,
+# routing and navigation need no changes.
 # ---------------------------------------------------------------------------
 
 MODULES = [
-    {"id": "scan", "label": "Scanner", "icon": "◎", "group": "Trade",
-     "description": "Run the 5-layer framework over a screen"},
-    {"id": "journal", "label": "Journal", "icon": "▤", "group": "Trade",
-     "description": "Record trades and analyse what actually worked"},
-    {"id": "positions", "label": "Positions", "icon": "▣", "group": "Trade",
+    {"id": "scan", "label": "Swing Scanner", "icon": "scan", "group": "Analyse",
+     "description": "Run the five-layer swing framework over a screen"},
+    {"id": "journal", "label": "Journal", "icon": "book", "group": "Analyse",
+     "description": "Record trades and measure what actually worked"},
+    {"id": "positions", "label": "Positions", "icon": "layers", "group": "Analyse",
      "description": "The open book Layer 5 enforces against"},
-    {"id": "screens", "label": "Screens", "icon": "▦", "group": "Configure",
+    {"id": "screens", "label": "Screens", "icon": "filter", "group": "Configure",
      "description": "Define the universes you scan"},
-    {"id": "settings", "label": "Settings", "icon": "⚙", "group": "Configure",
-     "description": "Thresholds, ranking mode, and account"},
+    {"id": "settings", "label": "Settings", "icon": "sliders", "group": "Configure",
+     "description": "Thresholds, ranking and account, per profile"},
 ]
 
 PLANNED_MODULES = [
-    {"id": "ipo", "label": "IPO Tracker", "icon": "◈", "group": "Coming",
-     "description": "Recent listings — no 200 DMA, so they need their own rules"},
+    {"id": "ipo", "label": "IPO Tracker", "icon": "sparkle", "group": "Coming",
+     "description": "Recent listings have no 200 DMA, so they need their own rules"},
 ]
 
 
-@app.get("/api/modules")
-def api_modules() -> dict:
-    return {"modules": MODULES, "planned": PLANNED_MODULES}
+# ---------------------------------------------------------------------------
+# Static frontend
+# ---------------------------------------------------------------------------
+
+if (STATIC_DIR / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"),
+              name="assets")
 
 
-@app.get("/", response_class=HTMLResponse)
-def index() -> str:
-    return (Path(__file__).parent / "templates" / "index.html").read_text()
+@app.get("/{path:path}")
+def spa(path: str) -> Response:
+    """Serve the built single-page app, letting it own client-side routing."""
+    index = STATIC_DIR / "index.html"
+    if not index.exists():
+        return HTMLResponse(
+            "<h1>Frontend not built</h1><p>Run "
+            "<code>npm --prefix frontend install &amp;&amp; "
+            "npm --prefix frontend run build</code>, then reload.</p>",
+            status_code=503)
+    # A real file (favicon, manifest) wins; anything else is a client route.
+    candidate = (STATIC_DIR / path).resolve()
+    if path and str(candidate).startswith(str(STATIC_DIR.resolve())) \
+            and candidate.is_file():
+        return FileResponse(candidate)
+    return FileResponse(index)

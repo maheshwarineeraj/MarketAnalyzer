@@ -1,0 +1,277 @@
+import {
+  createContext, useCallback, useContext, useEffect, useLayoutEffect,
+  useMemo, useRef, useState, type ReactNode,
+} from "react";
+import { Icon, type IconName } from "./Icon";
+import { lookup } from "../lib/glossary";
+
+/* ==========================================================================
+   Tooltip — one node at the document root, positioned on hover.
+   Rendering it outside the table means a scroll container cannot clip it.
+   ========================================================================== */
+
+type TipState = { text: string; x: number; y: number } | null;
+const TipCtx = createContext<(t: TipState) => void>(() => {});
+
+export function TooltipHost({ children }: { children: ReactNode }) {
+  const [tip, setTip] = useState<TipState>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState({ left: 0, top: 0 });
+
+  useLayoutEffect(() => {
+    if (!tip || !ref.current) return;
+    const r = ref.current.getBoundingClientRect();
+    const pad = 8;
+    let left = tip.x - r.width / 2;
+    left = Math.max(pad, Math.min(left, window.innerWidth - r.width - pad));
+    let top = tip.y + 12;
+    if (top + r.height > window.innerHeight - pad) top = tip.y - r.height - 12;
+    top = Math.max(pad, Math.min(top, window.innerHeight - r.height - pad));
+    setPos({ left, top });
+  }, [tip]);
+
+  useEffect(() => {
+    const hide = () => setTip(null);
+    window.addEventListener("scroll", hide, true);
+    return () => window.removeEventListener("scroll", hide, true);
+  }, []);
+
+  return (
+    <TipCtx.Provider value={setTip}>
+      {children}
+      {tip && (
+        <div ref={ref} className="tip" style={{ left: pos.left, top: pos.top }}
+             role="tooltip">
+          {tip.text}
+        </div>
+      )}
+    </TipCtx.Provider>
+  );
+}
+
+/** A label plus an (i) affordance when the glossary knows the term. */
+export function Term({ children }: { children: string }) {
+  const setTip = useContext(TipCtx);
+  const text = lookup(children);
+  if (!text) return <>{children}</>;
+  const show = (e: React.MouseEvent | React.FocusEvent) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    setTip({ text, x: r.left + r.width / 2, y: r.bottom });
+  };
+  return (
+    <span className="term">
+      {children}
+      <button className="term-i" onMouseEnter={show} onFocus={show}
+              onMouseLeave={() => setTip(null)} onBlur={() => setTip(null)}
+              onClick={(e) => e.stopPropagation()}
+              aria-label={`What is ${children}?`} type="button">
+        <Icon name="info" size={11} />
+      </button>
+    </span>
+  );
+}
+
+/* ==========================================================================
+   Layout + display primitives
+   ========================================================================== */
+
+export function Card({ children, className = "", pad = true, ...rest }: {
+  children: ReactNode; className?: string; pad?: boolean;
+} & React.HTMLAttributes<HTMLDivElement>) {
+  return (
+    <div className={`card ${pad ? "" : "card--flush"} ${className}`} {...rest}>
+      {children}
+    </div>
+  );
+}
+
+export function Stat({ label, value, tone, sub }: {
+  label: string; value: ReactNode; tone?: "pass" | "warn" | "fail"; sub?: string;
+}) {
+  return (
+    <div className="stat">
+      <div className="stat-k"><Term>{label}</Term></div>
+      <div className={`stat-v ${tone ? `t-${tone}` : ""}`}>{value}</div>
+      {sub && <div className="stat-sub">{sub}</div>}
+    </div>
+  );
+}
+
+export function Badge({ children, tone = "neutral", soft }: {
+  children: ReactNode; tone?: "a" | "b" | "pass" | "warn" | "fail" | "accent" | "neutral";
+  soft?: boolean;
+}) {
+  return <span className={`badge badge--${tone} ${soft ? "badge--soft" : ""}`}>{children}</span>;
+}
+
+export function Button({ children, variant = "ghost", icon, size = "md", ...rest }: {
+  children?: ReactNode; variant?: "primary" | "ghost" | "danger" | "subtle";
+  icon?: IconName; size?: "sm" | "md";
+} & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button className={`btn btn--${variant} btn--${size}`} {...rest}>
+      {icon && <Icon name={icon} size={size === "sm" ? 13 : 15} />}
+      {children}
+    </button>
+  );
+}
+
+export function Field({ label, hint, children }: {
+  label: string; hint?: string; children: ReactNode;
+}) {
+  return (
+    <label className="field">
+      <span className="field-l"><Term>{label}</Term></span>
+      {children}
+      {hint && <span className="field-h">{hint}</span>}
+    </label>
+  );
+}
+
+export function Empty({ icon = "info", title, children }: {
+  icon?: IconName; title: string; children?: ReactNode;
+}) {
+  return (
+    <div className="empty">
+      <div className="empty-icon"><Icon name={icon} size={22} /></div>
+      <h3>{title}</h3>
+      {children && <p>{children}</p>}
+    </div>
+  );
+}
+
+export function Note({ tone = "warn", children }: {
+  tone?: "warn" | "fail" | "info"; children: ReactNode;
+}) {
+  return (
+    <div className={`note note--${tone}`}>
+      <Icon name={tone === "info" ? "info" : "alert"} size={15} />
+      <span>{children}</span>
+    </div>
+  );
+}
+
+export function Spinner({ size = 16 }: { size?: number }) {
+  return <span className="spinner" style={{ width: size, height: size }} />;
+}
+
+export function Modal({ title, onClose, children, wide, header }: {
+  title: ReactNode; onClose: () => void; children: ReactNode;
+  wide?: boolean; header?: ReactNode;
+}) {
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    document.addEventListener("keydown", esc);
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", esc);
+      document.body.style.overflow = "";
+    };
+  }, [onClose]);
+  return (
+    <div className="scrim" onClick={onClose}>
+      <div className={`modal ${wide ? "modal--wide" : ""}`}
+           onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
+        <header className="modal-h">
+          <div className="modal-title">{title}</div>
+          {header}
+          <Button icon="close" onClick={onClose} aria-label="Close" />
+        </header>
+        <div className="modal-b">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+/* ==========================================================================
+   Sortable table
+   ========================================================================== */
+
+export interface Column<T> {
+  key: string;
+  label: string;
+  num?: boolean;
+  width?: number;
+  sort?: (r: T) => number | string | null;
+  render: (r: T) => ReactNode;
+}
+
+export function DataTable<T>({ rows, cols, initialSort, onRow, empty, rowKey }: {
+  rows: T[]; cols: Column<T>[]; initialSort?: { key: string; asc: boolean };
+  onRow?: (r: T) => void; empty?: ReactNode; rowKey: (r: T) => string | number;
+}) {
+  const [sort, setSort] = useState(initialSort ?? { key: cols[0].key, asc: true });
+
+  const sorted = useMemo(() => {
+    const col = cols.find((c) => c.key === sort.key);
+    if (!col?.sort) return rows;
+    const dir = sort.asc ? 1 : -1;
+    return [...rows].sort((a, b) => {
+      const av = col.sort!(a), bv = col.sort!(b);
+      if (typeof av === "string" || typeof bv === "string")
+        return String(av ?? "").localeCompare(String(bv ?? "")) * dir;
+      return (((av as number) ?? -Infinity) - ((bv as number) ?? -Infinity)) * dir;
+    });
+  }, [rows, cols, sort]);
+
+  const toggle = useCallback((key: string) => {
+    setSort((s) => (s.key === key ? { key, asc: !s.asc } : { key, asc: false }));
+  }, []);
+
+  if (!rows.length) return <>{empty ?? <Empty title="Nothing here yet." />}</>;
+
+  return (
+    <div className="tbl-wrap">
+      <table className="tbl">
+        <thead>
+          <tr>
+            {cols.map((c) => (
+              <th key={c.key} style={c.width ? { width: c.width } : undefined}
+                  className={`${c.num ? "num" : ""} ${c.sort ? "sortable" : ""} ${
+                    sort.key === c.key ? (sort.asc ? "sorted asc" : "sorted") : ""}`}
+                  onClick={c.sort ? () => toggle(c.key) : undefined}>
+                <Term>{c.label}</Term>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.map((r, i) => (
+            <tr key={rowKey(r)} onClick={onRow ? () => onRow(r) : undefined}
+                className={onRow ? "clickable" : ""}
+                style={{ animationDelay: `${Math.min(i, 16) * 14}ms` }}>
+              {cols.map((c) => (
+                <td key={c.key} className={c.num ? "num" : ""}>{c.render(r)}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** Number that eases to its target — used for live funnel counts. */
+export function Ticker({ value, duration = 420 }: { value: number; duration?: number }) {
+  const [shown, setShown] = useState(value);
+  const from = useRef(value);
+  const raf = useRef(0);
+
+  useEffect(() => {
+    const start = performance.now();
+    const a = from.current, b = value;
+    if (a === b) return;
+    const step = (t: number) => {
+      const p = Math.min((t - start) / duration, 1);
+      // easeOutCubic — fast to start, settles rather than stops.
+      const e = 1 - Math.pow(1 - p, 3);
+      setShown(Math.round(a + (b - a) * e));
+      if (p < 1) raf.current = requestAnimationFrame(step);
+      else from.current = b;
+    };
+    raf.current = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf.current);
+  }, [value, duration]);
+
+  return <>{shown.toLocaleString("en-IN")}</>;
+}

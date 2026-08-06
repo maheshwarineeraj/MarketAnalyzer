@@ -1,0 +1,237 @@
+import { useState } from "react";
+import { api, ApiError, type Setup } from "../lib/api";
+import { Badge, Button, Field, Modal, Note, Stat } from "./ui";
+import { Icon } from "./Icon";
+
+const inr = (n: number | null | undefined) =>
+  n == null ? "—" : "₹" + Math.round(n).toLocaleString("en-IN");
+const inr2 = (n: number | null | undefined) =>
+  n == null ? "—" : "₹" + n.toLocaleString("en-IN",
+    { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+const POINTS_MAX: Record<string, number> = {
+  rs: 5, location: 4, structure: 3, momentum: 5, volume: 3,
+};
+
+/** Full per-check reasoning for one stock, plus the position plan. */
+export function SetupDetail({ setup: s, scanId, onClose }: {
+  setup: Setup; scanId: string | null; onClose: () => void;
+}) {
+  const [logging, setLogging] = useState(false);
+  const sizing = s.risk?.sizing;
+
+  return (
+    <Modal wide onClose={onClose}
+           title={<span style={{ display: "flex", alignItems: "center", gap: 10 }}>
+             {s.symbol}
+             <Badge tone={s.setup === "A" ? "a" : s.setup === "B" ? "b" : "fail"}>
+               {s.setup}
+             </Badge>
+             {s.provisional_a && <Badge tone="accent" soft>A pending close</Badge>}
+             {s.risk?.tradeable && <Badge tone="pass" soft>tradeable</Badge>}
+           </span>}
+           header={<div style={{ marginLeft: "auto", textAlign: "right" }}>
+             <div style={{ fontSize: 20, fontWeight: 700 }}>
+               {s.quality_score.toFixed(0)}
+               <span className="muted" style={{ fontSize: 12 }}>/100</span>
+             </div>
+             <div className="muted" style={{ fontSize: 11 }}>quality</div>
+           </div>}>
+
+      <div className="muted" style={{ fontSize: 12.5 }}>
+        {s.name} · {s.sector}
+        {s.market_cap_cr ? ` · ${inr(s.market_cap_cr)} Cr` : ""} · {inr2(s.close)}
+        {" · "}turnover ₹{s.turnover_cr} Cr
+      </div>
+
+      {s.eliminated_by && <Note tone="fail">Eliminated — {s.eliminated_by}</Note>}
+      {s.warnings.map((w) => <Note key={w}>{w}</Note>)}
+
+      {/* --- points breakdown --- */}
+      {Object.keys(s.points_breakdown ?? {}).length > 0 && (
+        <div className="box">
+          <h4>Points — {s.ranks?.points ?? "—"} / 20 · {s.tier}</h4>
+          <div className="grid">
+            {Object.entries(POINTS_MAX).map(([k, max]) => (
+              <Stat key={k} label={k}
+                    value={<>{s.points_breakdown[k] ?? 0}
+                      <span className="muted" style={{ fontSize: 12 }}>/{max}</span></>} />
+            ))}
+          </div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
+            {s.tier_note}
+          </div>
+        </div>
+      )}
+
+      {/* --- checks --- */}
+      <div className="box">
+        <h4>Framework checks</h4>
+        {s.checks.map((c) => (
+          <div className="check-row" key={c.id}>
+            <span className={`check-mark s-${c.state}`}>{c.mark}</span>
+            <span className="check-id">{c.id}</span>
+            <div>
+              <div style={{ display: "flex", gap: 8, alignItems: "baseline",
+                            flexWrap: "wrap" }}>
+                <span className="check-name">{c.name}</span>
+                <span className="check-val">{c.value}</span>
+                {c.fragile && <Badge tone="warn" soft>narrow</Badge>}
+              </div>
+              <div className="check-detail">{c.detail}</div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* --- layer 5 --- */}
+      {(s.risk?.checks ?? []).length > 0 && (
+        <div className="box">
+          <h4>Layer 5 · Risk</h4>
+          {s.risk!.checks!.map((c) => (
+            <div className="check-row" key={c.id}>
+              <span className={`check-mark ${c.pass ? "s-PASS" : "s-FAIL"}`}>
+                <Icon name={c.pass ? "check" : "x"} size={13} />
+              </span>
+              <span className="check-id">{c.id}</span>
+              <div>
+                <div style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
+                  <span className="check-name">{c.name}</span>
+                  <span className="check-val">{c.value}</span>
+                </div>
+                <div className="check-detail">{c.detail}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* --- ranking --- */}
+      <div className="box">
+        <h4>Ranking — #{s.rank} by {s.rank_mode}</h4>
+        <div className="grid">
+          {Object.entries(s.rank_positions ?? {}).map(([k, v]) => (
+            <Stat key={k} label={`rank by ${k}`} value={`#${v}`} />
+          ))}
+        </div>
+      </div>
+
+      {/* --- plan --- */}
+      {sizing && !sizing.error && (
+        <div className="box">
+          <h4>Position plan</h4>
+          <div className="grid">
+            <Stat label="Entry" value={inr2(sizing.entry)} />
+            <Stat label="Stop" value={inr2(sizing.stop)}
+                  sub={`${sizing.stop_multiple}× ATR ${inr2(sizing.atr)}`} />
+            <Stat label="Quantity" value={sizing.quantity} />
+            <Stat label="Capital" value={inr(sizing.capital_required)} />
+            <Stat label="At risk" value={inr(sizing.capital_at_risk)}
+                  sub={sizing.regime_multiplier !== 1
+                    ? `${sizing.base_risk_pct}% × ${sizing.regime_multiplier}`
+                    : `${sizing.risk_pct}% of account`} />
+            <Stat label="Breakeven" value={inr2(sizing.breakeven_trigger)} />
+            <Stat label="3× ATR target" value={inr2(sizing.target_3atr)} />
+          </div>
+          {sizing.cap_note && (
+            <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
+              {sizing.cap_note}
+            </div>
+          )}
+          {s.risk?.tradeable && (
+            <div style={{ marginTop: 14 }}>
+              <Button variant="primary" icon="book"
+                      onClick={() => setLogging(true)}>Log this trade</Button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {(s.risk?.blockers ?? []).length > 0 && (
+        <div className="box">
+          <h4>Blocked by</h4>
+          <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5 }}>
+            {s.risk!.blockers!.map((b) => <li key={b} className="t-fail">{b}</li>)}
+          </ul>
+        </div>
+      )}
+
+      {s.upgrade_triggers.length > 0 && (
+        <div className="box">
+          <h4>Upgrade trigger — watch for this exact condition</h4>
+          <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5 }}>
+            {s.upgrade_triggers.map((u) => <li key={u} className="t-warn">{u}</li>)}
+          </ul>
+        </div>
+      )}
+
+      {logging && (
+        <LogTrade setup={s} scanId={scanId} onClose={() => setLogging(false)}
+                  onSaved={() => { setLogging(false); onClose(); }} />
+      )}
+    </Modal>
+  );
+}
+
+function LogTrade({ setup: s, scanId, onClose, onSaved }: {
+  setup: Setup; scanId: string | null; onClose: () => void; onSaved: () => void;
+}) {
+  const z = s.risk?.sizing;
+  const [price, setPrice] = useState(String(z?.entry ?? s.close));
+  const [stop, setStop] = useState(String(z?.stop ?? ""));
+  const [qty, setQty] = useState(String(z?.quantity ?? ""));
+  const [notes, setNotes] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function save() {
+    setBusy(true); setError("");
+    try {
+      await api.addTrade({
+        symbol: s.symbol, setup: s.setup,
+        entry_price: Number(price), stop_price: Number(stop),
+        quantity: Number(qty), notes: notes || null, scan_id: scanId,
+      });
+      onSaved();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Could not save");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={`Log trade — ${s.symbol}`} onClose={onClose}>
+      {error && <Note tone="fail">{error}</Note>}
+      <div className="grid" style={{ gridTemplateColumns: "repeat(3, 1fr)" }}>
+        <Field label="Entry price">
+          <input type="number" step="0.05" value={price}
+                 onChange={(e) => setPrice(e.target.value)} />
+        </Field>
+        <Field label="Stop price">
+          <input type="number" step="0.05" value={stop}
+                 onChange={(e) => setStop(e.target.value)} />
+        </Field>
+        <Field label="Quantity">
+          <input type="number" value={qty}
+                 onChange={(e) => setQty(e.target.value)} />
+        </Field>
+      </div>
+      <div style={{ marginTop: 14 }}>
+        <Field label="Notes" hint="Why you took it.">
+          <input value={notes} onChange={(e) => setNotes(e.target.value)} />
+        </Field>
+      </div>
+      <Note tone="info">
+        Every entry condition — RS, RSI, ADX, ±DI, MACD, stack, volume, VIX,
+        regime and the rank each mode gave it — is captured automatically from
+        this scan. Override price and quantity with your actual fill.
+      </Note>
+      <div style={{ marginTop: 14, display: "flex", gap: 8 }}>
+        <Button variant="primary" onClick={save} disabled={busy}>
+          {busy ? "Saving…" : "Save trade"}
+        </Button>
+        <Button onClick={onClose}>Cancel</Button>
+      </div>
+    </Modal>
+  );
+}

@@ -38,16 +38,57 @@ The swing framework's job is to say no most of the time. So is this tool's.
 
 ## Setup
 
+Two steps — a Python package and a frontend build.
+
 ```bash
 uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -e ".[dev]"
+npm --prefix frontend install && npm --prefix frontend run build
 ```
 
-Then set your account size in `config.yaml`:
+The frontend build writes into `analyzer/web/static/`, which the Python server
+hosts directly — there is no second server to run. Skipping it leaves the API
+working and the dashboard showing a "frontend not built" page. The CLI does not
+need it at all.
 
-```yaml
-account:
-  size: 1000000        # your swing capital, in rupees
+Then start the dashboard and create your account:
+
+```bash
+.venv/bin/analyzer serve
 ```
+
+The first account created becomes the administrator. Everything is stored under
+`data/` on this machine.
+
+## Accounts and profiles
+
+Each account has its own journal, positions, screens and settings. Within an
+account, **profiles** let you keep separate configurations — a conservative one
+and an aggressive one, say — each with its own data.
+
+Passwords are scrypt-hashed; sessions are server-side and revocable. Manage
+accounts from the CLI when you need to:
+
+```bash
+analyzer users list
+analyzer users add <name>
+analyzer users passwd <name>
+```
+
+The CLI resolves an account without a password: anyone who can run it already
+has read access to `data/`, so a prompt would add friction to scheduled scans
+without adding a boundary. Filesystem permissions are the control.
+
+```bash
+analyzer --user neeraj --profile aggressive scan --screen nifty500
+```
+
+With one account and one profile both flags can be omitted. With several
+accounts, `--user` is required and the error lists them.
+
+Settings are editable from the UI per profile. Only an allowlisted set of paths
+can be changed, and every change is validated the same way `config.yaml` is —
+an override that breaks an invariant is rejected rather than silently skewing
+scans.
 
 ## Interfaces
 
@@ -57,9 +98,10 @@ account:
 .venv/bin/analyzer scan --screen nifty500 --top 20 --open
 ```
 
-**Dashboard** — sidebar navigation across the installed modules (Scanner,
-Journal, Positions) plus Screens and Settings, with a global regime banner,
-sortable tables and per-stock drilldown showing the full ranking breakdown:
+**Dashboard** — a React app with sidebar navigation across the installed
+modules, light and dark themes, an animated funnel showing the universe
+narrowing layer by layer, sortable tables, and per-stock drilldown with the full
+reasoning behind every check:
 
 ```bash
 .venv/bin/analyzer serve
@@ -76,7 +118,10 @@ Other commands:
 | `analyzer journal close ID --price X` | Record an exit |
 | `analyzer journal list` | Every trade, open and closed |
 | `analyzer journal stats` | The analysis the framework prescribes |
+| `analyzer users list/add/passwd` | Manage accounts |
 | `analyzer clear-cache` | Drop cached prices and force a fresh pull |
+
+Global flags: `--user` and `--profile` select whose data to act on.
 
 Useful flags: `--no-cache` (bypass the 15-minute price cache), `--json out.json`
 (raw result), `--account 2500000` (override sizing capital for one run).
@@ -358,13 +403,15 @@ entering.
 .venv/bin/python -m pytest tests/ -q
 ```
 
-91 tests cover all eleven branches of the regime table, every layer check
+117 tests cover all eleven branches of the regime table, every layer check
 boundary, all five Layer 5 constraints, and the framework's own worked sizing
 example (₹10L account, 1% risk, ₹1,000 entry, ₹30 ATR → 166 shares). Indicators
 are validated against the `ta` package and an independent textbook Wilder loop.
 The extensions, the ranking engine and the journal analytics have their own
 tests, including the lumpiness control and a check that the ranking separates
-two names the quality score cannot.
+two names the quality score cannot. Auth has its own suite covering password
+hashing, session expiry, cross-account profile isolation, path traversal in
+profile names, and the settings allowlist.
 
 ## Layout
 
@@ -378,8 +425,11 @@ positions.json         open positions — feeds 5A, 5B, 5E
 screens/               one YAML per screen
 analyzer/
   cli.py               command line
+  auth/                accounts, profiles, sessions (stdlib scrypt)
   core/                shared infrastructure — no strategy logic
     config.py          config + screen loading
+    context.py         per-profile settings and data paths
+    cli_context.py     resolving --user/--profile for command-line runs
     datafeed.py        Yahoo client, caching, split adjustment
     universe.py        NSE constituent lists, sectors, cap tiers
     indicators.py      EMA/SMA/RSI/ADX/DI/MACD/ATR (Wilder smoothing)
@@ -394,7 +444,9 @@ analyzer/
     store.py           SQLite storage
     analytics.py       the analysis the framework prescribes
     cli.py             journal subcommands
-  web/                 dashboard; its module registry drives the navigation
+  web/                 API + built frontend; a module registry drives the nav
+frontend/              React + Vite source for the dashboard
+data/                  accounts, and one directory per profile (gitignored)
 reports/               generated HTML reports
 ```
 
@@ -412,10 +464,10 @@ Three things, and none of them touch the shell:
    PLANNED_MODULES = [{"id": "ipo", "label": "IPO Tracker", ...}]
    ```
 
-3. **View** — one `VIEWS.<id>` object in `web/templates/index.html` with
-   `title` / `sub` / `actions` / `render`, plus its own API routes.
+3. **View** — one component under `frontend/src/views/`, rendered from the
+   switch in `App.tsx`, plus its own API routes.
 
-Routing, navigation and the shared table/modal/sort helpers need no changes.
+Routing, navigation and the shared table/modal/tooltip helpers need no changes.
 `PLANNED_MODULES` renders greyed-out "soon" entries — IPO Tracker sits there
 now, since recently listed stocks have no 200 DMA and need their own rules
 rather than the swing framework's.

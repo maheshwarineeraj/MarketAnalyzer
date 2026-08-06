@@ -225,7 +225,9 @@ __marimo__/
 # ---------------------------------------------------------------------------
 
 # Personal trading data — never publish.
-# journal.db is your trade log; positions.json is your open book.
+# data/ holds accounts, password hashes, sessions, and one directory per
+# profile containing that profile's journal, positions and screens.
+data/
 journal.db
 journal.db-journal
 positions.json
@@ -246,3 +248,10 @@ reports/
 # Local overrides
 config.local.yaml
 screens/local-*.yaml
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/tsconfig.tsbuildinfo
+# Built by `npm run build` — regenerate rather than track.
+analyzer/web/static/

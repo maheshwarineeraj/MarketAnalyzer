@@ -33,22 +33,58 @@ from ..core.universe import TIER_UNKNOWN, Universe, resolve_symbols
 log = logging.getLogger(__name__)
 
 
-def open_book(cfg: dict, sectors: dict[str, str] | None = None) -> Portfolio:
+def open_book(cfg: dict, sectors: dict[str, str] | None = None,
+              ctx: Any = None) -> Portfolio:
     """The open positions Layer 5 enforces against.
 
     Prefers the journal when it is configured as the source of truth, so there
     is one place to maintain rather than two. Falls back to positions.json.
+
+    `ctx` is a ProfileContext when one exists; without it the paths fall back
+    to the project root, which is what the CLI uses for a single-profile run.
     """
-    root = Path(cfg.get("_project_root", "."))
     jcfg = cfg.get("journal", {}) or {}
+    if ctx is not None:
+        journal_path, positions_path = ctx.journal_path, ctx.positions_path
+    else:
+        root = Path(cfg.get("_profile_dir") or cfg.get("_project_root", "."))
+        journal_path = root / jcfg.get("path", "journal.db")
+        positions_path = root / POSITIONS_PATH.name
+
     if jcfg.get("use_as_positions", False):
         try:
-            from ...journal import Journal
-            rows = Journal(root / jcfg.get("path", "journal.db")).open_positions_as_portfolio()
+            from ..journal import Journal
+            rows = Journal(journal_path).open_positions_as_portfolio()
             return risk_mod.portfolio_from_rows(rows, sectors)
         except Exception as exc:
-            log.warning("Journal unavailable (%s) — falling back to positions.json", exc)
-    return load_portfolio(root / POSITIONS_PATH.name, sectors)
+            log.warning("Journal unavailable (%s) — falling back to positions.json",
+                        exc)
+    return load_portfolio(positions_path, sectors)
+
+
+def _tally_funnel(funnel: dict[str, int], ev: Evaluation) -> None:
+    """Record how far this stock got.
+
+    Each layer counts the stocks that SURVIVED it, not the ones that reached
+    it — otherwise the layer that does the eliminating appears to eliminate
+    nothing, and the drop shows up one row too late.
+    """
+    layer_of = {"1": 1, "2": 2, "3": 3}
+    stopped_at = 4
+    if ev.eliminated_by:
+        for c in ev.checks:
+            if c.state == "HARD_FAIL":
+                stopped_at = layer_of.get(c.layer, 4)
+                break
+        else:
+            stopped_at = 3          # "only N of 3 momentum signals" case
+    # stopped_at is the layer that killed it, or 4 if it survived. A stock
+    # survives layer N when it was stopped strictly later than N.
+    for depth, key in ((2, "layer1"), (3, "layer2"), (4, "layer3")):
+        if stopped_at >= depth:
+            funnel[key] += 1
+    if not ev.eliminated_by:
+        funnel["layer4"] += 1
 
 
 @dataclass
@@ -137,12 +173,23 @@ class Scanner:
     # -- full scan ---------------------------------------------------------
 
     def scan(self, screen: Screen, use_cache: bool = True,
-             progress: Callable[[str, int, int], None] | None = None) -> ScanResult:
+             progress: Callable[..., None] | None = None,
+             ctx: Any = None) -> ScanResult:
         cfg = screen.config(self.cfg)
         started = datetime.now()
 
+        # Counts for the funnel the UI animates. Updating a few integers costs
+        # nothing next to the network and indicator work already happening.
+        funnel = {s: 0 for s in ("universe", "liquidity", "layer1", "layer2",
+                                 "layer3", "layer4", "layer5")}
+
         def emit(stage: str, done: int = 0, total: int = 0) -> None:
-            if progress:
+            if not progress:
+                return
+            try:
+                progress(stage, done, total, dict(funnel))
+            except TypeError:
+                # Callers that predate the funnel argument still work.
                 progress(stage, done, total)
 
         emit("Checking market regime")
@@ -189,11 +236,12 @@ class Scanner:
         min_turn = float(liq.get("min_turnover_cr", 0) or 0)
         on_unknown = liq.get("on_unknown_mcap", "flag")
 
+        funnel["universe"] = len(symbols)
         emit("Evaluating layers", 0, len(hist))
         done = 0
         for sym, df in hist.items():
             done += 1
-            if done % 25 == 0:
+            if done % 10 == 0:
                 emit("Evaluating layers", done, len(hist))
 
             q = quotes.get(sym)
@@ -228,6 +276,7 @@ class Scanner:
                              f"₹{min_mcap:,.0f} Cr floor", "liquidity"))
                     continue
 
+            funnel["liquidity"] += 1
             ev = evaluate(
                 snap, nifty_ret, cfg,
                 name=names.get(sym, sym),
@@ -241,6 +290,11 @@ class Scanner:
                     f"could not be verified for this symbol."
                 )
 
+            # Funnel counts: how far this stock got before it stopped. Each
+            # layer counts everything that reached it, so the series is
+            # monotonically decreasing and reads as a funnel.
+            _tally_funnel(funnel, ev)
+
             if ev.setup == ELIMINATED:
                 result.eliminated.append(ev)
             elif ev.setup == SETUP_A:
@@ -249,8 +303,8 @@ class Scanner:
                 result.b_setups.append(ev)
 
         # -- Layer 5 ------------------------------------------------------
-        emit("Applying portfolio rules")
-        portfolio = open_book(cfg, sectors)
+        emit("Applying portfolio rules", 0, 0)
+        portfolio = open_book(cfg, sectors, ctx)
         result.portfolio = portfolio
         result.health = portfolio_health(portfolio, regime, cfg)
         if portfolio.load_error:
@@ -264,7 +318,9 @@ class Scanner:
         # Rank across ALL surviving setups together — the position cap applies
         # to the book, not to each bucket, so A and B must share one ordering
         # for "rank 1" to mean anything.
-        emit("Ranking")
+        funnel["layer5"] = sum(1 for e in result.a_setups + result.b_setups
+                               if e.risk.get("tradeable"))
+        emit("Ranking", 0, 0)
         ranking.annotate(result.a_setups + result.b_setups, cfg)
         result.ranking_mode = (cfg.get("ranking", {}) or {}).get("mode", "composite")
         result.a_setups.sort(key=ranking.sort_key)

@@ -19,7 +19,10 @@ from rich.text import Text
 
 from .swing import ranking
 from .swing import report as report_mod
-from .core.config import PROJECT_ROOT, list_screens, load_config, load_screen
+from .core.cli_context import CliContextError, add_identity_args
+from .core.cli_context import resolve as resolve_identity
+from .core.config import load_config
+from .core.context import load_profile_screens, resolve_screen
 from .swing.evaluate import HARD_FAIL, PARTIAL, PASS, SETUP_A
 from .swing.regime import FULL_RISK, HALF_RISK, NO_NEW_LONGS
 from .swing.scanner import ScanResult, Scanner
@@ -181,10 +184,12 @@ def _detail(e) -> None:
 
 
 def cmd_scan(args) -> int:
-    cfg = load_config(args.config)
+    who = resolve_identity(args.config, args.user, args.profile)
+    ctx = who.context
+    cfg = ctx.config
     if args.account:
         cfg["account"]["size"] = args.account
-    screen = load_screen(args.screen)
+    screen = resolve_screen(ctx, args.screen)
     scanner = Scanner(cfg)
 
     with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"),
@@ -196,7 +201,8 @@ def cmd_scan(args) -> int:
             prog.update(task, description=stage,
                         completed=done or 0, total=total or 1)
 
-        result = scanner.scan(screen, use_cache=not args.no_cache, progress=on_progress)
+        result = scanner.scan(screen, use_cache=not args.no_cache,
+                              progress=on_progress, ctx=ctx)
 
     console.print()
     console.print(_regime_panel(result))
@@ -252,8 +258,8 @@ def cmd_scan(args) -> int:
         console.print(f"\n[dim]JSON written to {args.json}[/dim]")
 
     if not args.no_report:
-        out = PROJECT_ROOT / cfg["output"]["reports_dir"]
-        path = report_mod.write(result, out, cfg["output"]["include_in_report"])
+        path = report_mod.write(result, ctx.reports_dir,
+                                cfg["output"]["include_in_report"])
         console.print(f"\n[bold]Report:[/bold] {path}")
         if args.open:
             webbrowser.open(path.as_uri())
@@ -265,8 +271,8 @@ def cmd_scan(args) -> int:
 
 
 def cmd_regime(args) -> int:
-    cfg = load_config(args.config)
-    scanner = Scanner(cfg)
+    who = resolve_identity(args.config, args.user, args.profile)
+    scanner = Scanner(who.context.config)
     g = scanner.regime(use_cache=not args.no_cache)
     style = REGIME_STYLE.get(g.regime, "white")
     console.print()
@@ -291,7 +297,9 @@ def cmd_regime(args) -> int:
 
 
 def cmd_screens(args) -> int:
-    screens = list_screens()
+    # Built-ins plus anything this profile has defined of its own.
+    who = resolve_identity(args.config, args.user, args.profile)
+    screens = load_profile_screens(who.context)
     if not screens:
         console.print("[red]No screens found in screens/[/red]")
         return 1
@@ -308,6 +316,73 @@ def cmd_screens(args) -> int:
     console.print("\n[dim]Run a screen with:  analyzer scan --screen <name>[/dim]")
     console.print("[dim]Add your own by dropping a YAML file into screens/ "
                   "(copy my-watchlist.yaml).[/dim]")
+    return 0
+
+
+def _auth_store():
+    from .auth import AuthStore
+    from .core.cli_context import data_root
+    return AuthStore(data_root())
+
+
+def cmd_users_list(args) -> int:
+    store = _auth_store()
+    users = store.list_users()
+    if not users:
+        console.print("[dim]No accounts yet. Create one with:  "
+                      "analyzer users add <name>[/dim]")
+        return 0
+    t = Table(show_header=True, header_style="bold", box=None)
+    for c in ("Account", "Display name", "Admin", "Profiles", "Last login"):
+        t.add_column(c)
+    for u in users:
+        profiles = ", ".join(p.slug for p in store.list_profiles(u.id))
+        t.add_row(u.username, u.display_name or "",
+                  "yes" if u.is_admin else "", profiles,
+                  (u.last_login_at or "never")[:16])
+    console.print(t)
+    return 0
+
+
+def cmd_users_add(args) -> int:
+    import getpass
+    from .auth import AuthError
+    store = _auth_store()
+    pw = getpass.getpass("Password: ")
+    if pw != getpass.getpass("Confirm: "):
+        console.print("[red]Passwords do not match[/red]")
+        return 1
+    try:
+        u = store.create_user(args.username, pw, args.display_name,
+                              is_admin=args.admin or None)
+    except AuthError as exc:
+        console.print(f"[red]{exc}[/red]")
+        return 1
+    console.print(f"[green]Created[/green] {u.username}"
+                  f"{' (admin)' if u.is_admin else ''} with a 'default' profile.")
+    return 0
+
+
+def cmd_users_passwd(args) -> int:
+    import getpass
+    from .auth import AuthError
+    store = _auth_store()
+    u = store.get_user_by_name(args.username)
+    if u is None:
+        console.print(f"[red]No account called '{args.username}'[/red]")
+        return 1
+    pw = getpass.getpass(f"New password for {u.username}: ")
+    if pw != getpass.getpass("Confirm: "):
+        console.print("[red]Passwords do not match[/red]")
+        return 1
+    try:
+        store.set_password(u.id, pw)
+    except AuthError as exc:
+        console.print(f"[red]{exc}[/red]")
+        return 1
+    console.print(f"[green]Password updated[/green] for {u.username}. "
+                  f"Existing sessions stay valid — sign out elsewhere if that "
+                  f"matters.")
     return 0
 
 
@@ -335,6 +410,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="analyzer",
         description="Market Analyzer — modular market analysis for NSE equities")
     p.add_argument("--config", help="path to config.yaml")
+    add_identity_args(p)
     p.add_argument("-v", "--verbose", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -369,6 +445,19 @@ def main(argv: list[str] | None = None) -> int:
     cc = sub.add_parser("clear-cache", help="delete cached price and quote data")
     cc.set_defaults(func=cmd_clear_cache)
 
+    u = sub.add_parser("users", help="manage accounts")
+    us = u.add_subparsers(dest="ucmd", required=True)
+    ul = us.add_parser("list", help="list accounts and their profiles")
+    ul.set_defaults(func=cmd_users_list)
+    ua = us.add_parser("add", help="create an account")
+    ua.add_argument("username")
+    ua.add_argument("--display-name")
+    ua.add_argument("--admin", action="store_true")
+    ua.set_defaults(func=cmd_users_add)
+    up = us.add_parser("passwd", help="set an account password")
+    up.add_argument("username")
+    up.set_defaults(func=cmd_users_passwd)
+
     from .journal import cli as journal_cli
     journal_cli.register(sub, p)
 
@@ -379,6 +468,9 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         return args.func(args)
+    except CliContextError as exc:
+        console.print(f"[red]{exc}[/red]")
+        return 1
     except KeyboardInterrupt:
         console.print("\n[yellow]Interrupted.[/yellow]")
         return 130

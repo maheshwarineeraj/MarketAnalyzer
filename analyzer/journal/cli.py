@@ -11,16 +11,20 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from ..core.config import PROJECT_ROOT, load_config, load_screen
+from ..core.cli_context import resolve as resolve_identity
+from ..core.context import resolve_screen
 from . import EXIT_REASONS, MIN_SAMPLE, Journal, JournalError, Trade
 from . import analyse, from_scan
 
 console = Console()
 
 
-def _journal(cfg: dict) -> Journal:
-    j = cfg.get("journal", {}) or {}
-    return Journal(PROJECT_ROOT / j.get("path", "journal.db"))
+def _ctx(args):
+    return resolve_identity(args.config, args.user, args.profile).context
+
+
+def _journal(ctx) -> Journal:
+    return Journal(ctx.journal_path)
 
 
 def _r_style(r: float | None) -> str:
@@ -31,16 +35,17 @@ def _r_style(r: float | None) -> str:
 
 def cmd_add(args) -> int:
     """Record an entry — from the latest scan, or fully by hand."""
-    cfg = load_config(args.config)
-    jr = _journal(cfg)
+    ctx = _ctx(args)
+    jr = _journal(ctx)
 
     if args.from_scan:
         from ..core.datafeed import DataFeed
         from ..swing.scanner import Scanner
         from ..core.universe import Universe
-        screen = load_screen(args.screen)
+        screen = resolve_screen(ctx, args.screen)
+        cfg = ctx.config
         console.print(f"[dim]Scanning {screen.label} to capture entry conditions…[/dim]")
-        result = Scanner(cfg, DataFeed(cfg), Universe(cfg)).scan(screen)
+        result = Scanner(cfg, DataFeed(cfg), Universe(cfg)).scan(screen, ctx=ctx)
         data = result.to_dict(include="none")
         row = next((e for e in data["a_setups"] + data["b_setups"]
                     if e["symbol"] == args.symbol.upper()), None)
@@ -91,8 +96,7 @@ def cmd_add(args) -> int:
 
 
 def cmd_close(args) -> int:
-    cfg = load_config(args.config)
-    jr = _journal(cfg)
+    jr = _journal(_ctx(args))
     try:
         t = jr.close(args.id, exit_price=args.price, exit_date=args.date,
                      exit_reason=args.reason, notes=args.notes)
@@ -120,8 +124,7 @@ def cmd_close(args) -> int:
 
 
 def cmd_list(args) -> int:
-    cfg = load_config(args.config)
-    trades = _journal(cfg).list(status=args.status, symbol=args.symbol, limit=args.limit)
+    trades = _journal(_ctx(args)).list(status=args.status, symbol=args.symbol, limit=args.limit)
     if not trades:
         console.print("[dim]No trades recorded yet. "
                       "Add one with: analyzer journal add SYMBOL --from-scan[/dim]")
@@ -170,8 +173,7 @@ def _stat_row(t: Table, label: str, s: dict) -> None:
 
 
 def cmd_stats(args) -> int:
-    cfg = load_config(args.config)
-    jr = _journal(cfg)
+    jr = _journal(_ctx(args))
     a = analyse(jr)
 
     if args.json:
