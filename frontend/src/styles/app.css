@@ -577,3 +577,38 @@ input[type="checkbox"] { width: auto; }
   font-size: 11px; flex-wrap: wrap;
 }
 .term-foot .tagrow { margin-top: 0; }
+
+/* ---------- entry zone bar ---------- */
+.zone {
+  position: relative; height: 10px; border-radius: 5px;
+  background: var(--line); overflow: visible; margin-top: 4px;
+}
+.zone-ideal {
+  position: absolute; top: 0; height: 100%; border-radius: 5px 0 0 5px;
+  background: var(--pass-soft); border-right: 1px solid var(--pass);
+}
+.zone-now {
+  position: absolute; top: -3px; width: 3px; height: 16px; border-radius: 2px;
+  background: var(--accent); transform: translateX(-50%);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.zone-now.out { background: var(--fail); box-shadow: 0 0 0 3px var(--fail-soft); }
+.zone-scale {
+  display: flex; margin-top: 7px; font-size: 11px;
+  font-variant-numeric: tabular-nums; color: var(--ink-2);
+}
+.zone-scale em { display: block; font-style: normal; font-size: 10px;
+  color: var(--ink-3); }
+.zone-legend {
+  display: flex; gap: var(--s-4); margin-top: 9px; font-size: 11px;
+  color: var(--ink-3); flex-wrap: wrap;
+}
+.sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px;
+  margin-right: 5px; vertical-align: -1px; }
+.sw-ideal { background: var(--pass-soft); border: 1px solid var(--pass); }
+.sw-now { background: var(--accent); }
+
+/* ---------- exit ladder ---------- */
+.exit-tbl td { padding-top: 8px; padding-bottom: 8px; }
+.exit-tbl tr.exit-stop td { background: var(--fail-soft); }
+.exit-tbl tr.exit-stop td:first-child { border-radius: var(--r-sm) 0 0 var(--r-sm); }

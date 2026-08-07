@@ -692,11 +692,79 @@ def test_no_new_longs_blocks_everything(cfg):
     assert ev.risk["blockers"][0].startswith("Layer 0")
 
 
-def test_already_held_blocks(cfg):
+def test_partial_holding_leaves_room_to_add(cfg):
+    """Holding a name is a capacity question, not a yes/no gate.
+
+    The risk budget is per NAME, so a small existing position leaves headroom.
+    Reporting that as "blocked" hides a position the framework would allow.
+    """
+    # 10 shares risking ₹5 each = ₹50 against a ₹10,000 budget (1% of ₹10L).
     pf = Portfolio([Position("TEST", entry_price=100, stop_price=95, quantity=10)])
     ev = evaluate(snap(), nifty_ret=2.0, cfg=cfg)
     apply(ev, _Regime(), pf, cfg)
-    assert any("Already holding" in b for b in ev.risk["blockers"])
+
+    s = ev.risk["sizing"]
+    assert s["held_qty"] == 10
+    assert s["held_risk"] == pytest.approx(50.0)
+    assert s["remaining_qty"] > 0, "a 10-share position should not exhaust the budget"
+    assert s["is_topup"] is True
+    assert not any("already" in b.lower() for b in ev.risk["blockers"])
+    assert ev.risk["tradeable"]
+
+    check = next(c for c in ev.risk["checks"] if c["id"] == "5F")
+    assert check["pass"] and "room for" in check["value"]
+
+
+def test_full_position_is_blocked(cfg):
+    """Once the name's whole risk budget is committed, adding more is refused."""
+    ev0 = evaluate(snap(), nifty_ret=2.0, cfg=cfg)
+    apply(ev0, _Regime(), Portfolio(), cfg)
+    full = ev0.risk["sizing"]["quantity"]
+    rps = ev0.risk["sizing"]["risk_per_share"]
+
+    pf = Portfolio([Position("TEST", entry_price=110, stop_price=110 - rps,
+                             quantity=full)])
+    ev = evaluate(snap(), nifty_ret=2.0, cfg=cfg)
+    apply(ev, _Regime(), pf, cfg)
+
+    assert ev.risk["sizing"]["remaining_qty"] == 0
+    assert any("full size" in b for b in ev.risk["blockers"])
+    assert not ev.risk["tradeable"]
+
+
+def test_entry_zone_follows_the_2b_band(cfg):
+    ev = evaluate(snap(), nifty_ret=2.0, cfg=cfg)
+    apply(ev, _Regime(), Portfolio(), cfg)
+    z = ev.risk["sizing"]["entry_zone"]
+    ema = ev.snapshot.ema20
+
+    assert z["anchor"] == pytest.approx(ema, abs=0.01)
+    assert z["ideal_to"] == pytest.approx(
+        ema * (1 + cfg["structure"]["band_ideal_max"] / 100), abs=0.01)
+    # An A-setup may not exceed the acceptable band; a B may run to borderline.
+    assert z["max_pct"] == cfg["structure"]["band_acceptable_max"]
+    assert z["floor"] < z["ideal_to"] < z["max"]
+
+
+def test_exit_ladder_reward_to_risk(cfg):
+    """R is the stop distance, so an exit N ATRs up is N / stop_multiple in R."""
+    ev = evaluate(snap(), nifty_ret=2.0, cfg=cfg)
+    apply(ev, _Regime(), Portfolio(), cfg)
+    s = ev.risk["sizing"]
+    exits = s["exits"]
+
+    assert [e["atr_multiple"] for e in exits] == [1.0, 2.0, 3.0, 4.0, 6.0]
+    mult = s["stop_multiple"]
+    for e in exits:
+        assert e["r_multiple"] == pytest.approx(e["atr_multiple"] / mult, abs=0.01)
+        assert e["price"] == pytest.approx(s["entry"] + e["atr_multiple"] * s["atr"],
+                                           abs=0.01)
+    # The framework's own 3x ATR target must appear, and match the old field.
+    target = next(e for e in exits if e["atr_multiple"] == 3.0)
+    assert target["price"] == pytest.approx(s["target_3atr"], abs=0.01)
+    # Reward:risk rises monotonically up the ladder.
+    rr = [e["r_multiple"] for e in exits]
+    assert rr == sorted(rr)
 
 
 def test_positions_loader_ignores_example_row(tmp_path):

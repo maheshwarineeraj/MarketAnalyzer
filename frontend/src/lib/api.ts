@@ -93,11 +93,23 @@ export interface RiskCheck {
   id: string; name: string; pass: boolean; value: string; detail: string;
   warning?: string;
 }
+export interface ExitRung {
+  atr_multiple: number; price: number; gain_pct: number; r_multiple: number;
+  label: string; note: string; profit_at_full_size: number;
+}
+export interface EntryZone {
+  anchor: number; floor: number; ideal_to: number; max: number;
+  ideal_pct: number; max_pct: number;
+}
 export interface Sizing {
   entry: number; stop: number; quantity: number; capital_required: number;
   capital_at_risk: number; breakeven_trigger: number; target_3atr: number;
   atr: number; stop_multiple: number; risk_pct: number; base_risk_pct: number;
-  regime_multiplier: number; cap_note?: string; error?: string;
+  regime_multiplier: number; risk_per_share: number; risk_budget: number;
+  cap_note?: string; error?: string;
+  held_qty: number; held_risk: number; remaining_qty: number;
+  remaining_budget: number; remaining_capital: number; is_topup: boolean;
+  exits: ExitRung[]; entry_zone: EntryZone;
 }
 export interface RegimeCheck {
   name: string; pass: boolean; value: string; detail: string;

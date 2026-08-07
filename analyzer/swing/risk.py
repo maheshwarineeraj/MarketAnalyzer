@@ -74,7 +74,16 @@ class Portfolio:
         return counts
 
     def holds(self, symbol: str) -> bool:
-        return any(p.symbol.upper() == symbol.upper() for p in self.positions)
+        return self.position(symbol) is not None
+
+    def position(self, symbol: str) -> Position | None:
+        """The open position in this name, if any.
+
+        Callers need the size, not just the fact — a partial position leaves
+        headroom to add, which a boolean cannot express.
+        """
+        want = symbol.upper()
+        return next((p for p in self.positions if p.symbol.upper() == want), None)
 
     def to_dict(self) -> dict:
         return {
@@ -155,9 +164,51 @@ def load_portfolio(path: Path | str, sector_map: dict[str, str] | None = None) -
 
 # ---------------------------------------------------------------------------
 
+# Exit ladder, in ATR multiples above entry. The stop sits `stop_multiple` ATRs
+# below, so that distance is 1R and every rung's reward:risk follows from it.
+EXIT_LADDER = [
+    (1.0, "Move stop to breakeven", "framework: once up 1x ATR"),
+    (2.0, "First scale-out", "1:1 — take something off if the move stalls"),
+    (3.0, "Framework target", "take half off, trail the rest"),
+    (4.0, "Extended", "for trades that keep trending"),
+    (6.0, "Runner", "trail only — rarely reached"),
+]
+
+
+def entry_zone(ema20: float, cfg: dict, setup: str) -> dict[str, Any]:
+    """The price band where this setup is still a valid entry.
+
+    A single "entry price" is the last close, which is a snapshot, not a rule.
+    Check 2B actually defines a zone above the 20 EMA, so the tradeable range
+    is that zone — and where inside it you buy decides your reward:risk.
+    """
+    s = cfg["structure"]
+    ideal = float(s["band_ideal_max"])
+    a_max = float(s["band_acceptable_max"])
+    b_max = float(s["band_borderline_max"])
+    floor_pct = float(s.get("band_min", 0.0))
+    # An A-setup must stay within the acceptable band; a B may run to the
+    # borderline ceiling before the framework calls it chasing.
+    ceiling = a_max if setup == SETUP_A else b_max
+    return {
+        "anchor": round(ema20, 2),
+        "floor": round(ema20 * (1 + floor_pct / 100.0), 2),
+        "ideal_to": round(ema20 * (1 + ideal / 100.0), 2),
+        "max": round(ema20 * (1 + ceiling / 100.0), 2),
+        "ideal_pct": ideal,
+        "max_pct": ceiling,
+    }
+
+
 def size_position(entry: float, atr: float, account: float, risk_pct: float,
-                  stop_multiple: float, haircut_pct: float = 0.0) -> dict[str, Any]:
-    """Framework 5D. Returns the sizing breakdown, not just a share count."""
+                  stop_multiple: float, haircut_pct: float = 0.0,
+                  held_qty: int = 0, held_risk: float = 0.0) -> dict[str, Any]:
+    """Framework 5D. Returns the sizing breakdown, not just a share count.
+
+    `held_qty`/`held_risk` describe an existing position in the same name. The
+    risk budget is per NAME, not per order, so an existing holding consumes
+    part of it and the remainder is what may still be added.
+    """
     stop = entry - stop_multiple * atr
     risk_per_share = entry - stop
     risk_budget = account * risk_pct / 100.0
@@ -167,8 +218,15 @@ def size_position(entry: float, atr: float, account: float, risk_pct: float,
 
     raw_qty = risk_budget / risk_per_share
     qty = int(math.floor(raw_qty * (1 - haircut_pct / 100.0)))
+    qty = max(qty, 0)
 
-    return {
+    # What is left of this name's budget after what is already committed.
+    remaining_budget = max(risk_budget - held_risk, 0.0)
+    can_add = int(math.floor(
+        remaining_budget / risk_per_share * (1 - haircut_pct / 100.0)))
+    can_add = max(min(can_add, qty - held_qty) if held_qty else can_add, 0)
+
+    out = {
         "entry": round(entry, 2),
         "stop": round(stop, 2),
         "atr": round(atr, 2),
@@ -177,13 +235,32 @@ def size_position(entry: float, atr: float, account: float, risk_pct: float,
         "risk_pct": risk_pct,
         "risk_budget": round(risk_budget, 2),
         "haircut_pct": haircut_pct,
-        "quantity": max(qty, 0),
+        "quantity": qty,
         "capital_required": round(qty * entry, 2),
         "capital_at_risk": round(qty * risk_per_share, 2),
-        # Framework STOPS AND EXITS section.
         "breakeven_trigger": round(entry + atr, 2),
         "target_3atr": round(entry + 3 * atr, 2),
+        # Top-up view
+        "held_qty": held_qty,
+        "held_risk": round(held_risk, 2),
+        "remaining_qty": can_add,
+        "remaining_budget": round(remaining_budget, 2),
+        "remaining_capital": round(can_add * entry, 2),
+        "is_topup": held_qty > 0,
     }
+
+    # Exit ladder. R is the stop distance, so an exit N ATRs up is
+    # N / stop_multiple in R.
+    out["exits"] = [{
+        "atr_multiple": n,
+        "price": round(entry + n * atr, 2),
+        "gain_pct": round(n * atr / entry * 100, 2),
+        "r_multiple": round(n / stop_multiple, 2),
+        "label": label,
+        "note": note,
+        "profit_at_full_size": round(qty * n * atr, 2),
+    } for n, label, note in EXIT_LADDER]
+    return out
 
 
 def apply(ev: Evaluation, regime, portfolio: Portfolio, cfg: dict,
@@ -282,6 +359,7 @@ def apply(ev: Evaluation, regime, portfolio: Portfolio, cfg: dict,
         cap_note = (f"Market cap unavailable; index membership implies a "
                     f"{ev.cap_tier}-cap — {haircut:.0f}% size haircut applied")
 
+    existing = portfolio.position(ev.symbol)
     sizing = size_position(
         entry=ev.snapshot.close,
         atr=ev.snapshot.atr,
@@ -289,7 +367,10 @@ def apply(ev: Evaluation, regime, portfolio: Portfolio, cfg: dict,
         risk_pct=risk_pct,
         stop_multiple=float(pf["atr_stop_multiple"]),
         haircut_pct=haircut,
+        held_qty=existing.quantity if existing else 0,
+        held_risk=existing.risk_amount if existing else 0.0,
     )
+    sizing["entry_zone"] = entry_zone(ev.snapshot.ema20, cfg, ev.setup)
     if cap_note:
         sizing["cap_note"] = cap_note
     sizing["base_risk_pct"] = base_risk_pct
@@ -334,13 +415,36 @@ def apply(ev: Evaluation, regime, portfolio: Portfolio, cfg: dict,
         )
 
     # -- already held ------------------------------------------------------
-    if portfolio.holds(ev.symbol):
-        blockers.append(f"Already holding {ev.symbol}")
-        checks.append({
-            "id": "5F", "name": "Not already held", "pass": False,
-            "value": "already in the book",
-            "detail": f"{ev.symbol} is already an open position",
-        })
+    #
+    # Holding a name is not a reason to stop. The risk budget is per NAME, so
+    # a partial position leaves headroom; what matters is how much of that
+    # budget is still free, not whether the symbol appears in the book.
+    if existing:
+        room = sizing.get("remaining_qty", 0)
+        full = sizing.get("quantity", 0)
+        if room > 0:
+            checks.append({
+                "id": "5F", "name": "Existing position", "pass": True,
+                "value": f"holding {existing.quantity} of {full} — room for {room} more",
+                "detail": (
+                    f"₹{existing.risk_amount:,.0f} of this name's "
+                    f"₹{sizing['risk_budget']:,.0f} risk budget is committed. "
+                    f"You can add up to {room} more share(s) "
+                    f"(₹{sizing['remaining_capital']:,.0f}) at today's price "
+                    f"while staying inside the same {risk_pct:g}% risk."),
+            })
+        else:
+            blockers.append(
+                f"{ev.symbol} is already at full size "
+                f"({existing.quantity} share(s))")
+            checks.append({
+                "id": "5F", "name": "Existing position", "pass": False,
+                "value": f"holding {existing.quantity} — at full size",
+                "detail": (
+                    f"₹{existing.risk_amount:,.0f} already committed against a "
+                    f"₹{sizing['risk_budget']:,.0f} budget. Adding more would "
+                    f"push this name past its {risk_pct:g}% risk allocation."),
+            })
 
     ev.risk = {
         "checks": checks,

@@ -303,6 +303,19 @@ isolation, so it is settled after all three run. "Strong" is read as both at a
 full pass. On a live Nifty 500 scan, of 53 stocks in the band, 47 had ADX
 failing anyway — the strict-versus-loose reading separates only 3 names.
 
+**4. Holding a name already.** The framework never says what to do when a
+setup you already own qualifies again. Treating it as a hard block is the
+obvious reading and the wrong one: the risk budget is per *name*, so a partial
+position leaves headroom. Layer 5F now reports how much of that name's budget
+is committed and how many more shares fit inside the same allocation. It only
+blocks once the budget is spent.
+
+**5. Entry as a zone, not a price.** A single entry price is just the last
+close — a snapshot, not a rule. Check 2B already defines a band above the 20
+EMA, so that band *is* the tradeable range: from the 20 EMA up to 6% for an
+A-setup, 8% for a B. Where you buy inside it sets your reward:risk, which the
+exit ladder then makes explicit.
+
 ### Extensions beyond the document
 
 Three checks the framework does not specify. Each is configurable, and the

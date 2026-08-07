@@ -13,6 +13,35 @@ const POINTS_MAX: Record<string, number> = {
   rs: 5, location: 4, structure: 3, momentum: 5, volume: 3,
 };
 
+/** Where the current price sits inside the valid entry band. */
+function EntryZoneBar({ zone, price }: {
+  zone: NonNullable<Setup["risk"]["sizing"]>["entry_zone"]; price: number;
+}) {
+  const span = Math.max(zone.max - zone.floor, 0.01);
+  const pct = (v: number) => Math.max(0, Math.min(100, (v - zone.floor) / span * 100));
+  const inside = price >= zone.floor && price <= zone.max;
+  return (
+    <>
+      <div className="zone">
+        <div className="zone-ideal"
+             style={{ left: 0, width: `${pct(zone.ideal_to)}%` }} />
+        <div className={`zone-now ${inside ? "" : "out"}`}
+             style={{ left: `${pct(price)}%` }} />
+      </div>
+      <div className="zone-scale">
+        <span>{inr2(zone.floor)}<em>20 EMA</em></span>
+        <span style={{ marginLeft: "auto", textAlign: "right" }}>
+          {inr2(zone.max)}<em>max {zone.max_pct}%</em></span>
+      </div>
+      <div className="zone-legend">
+        <span><i className="sw sw-ideal" /> ideal 0–{zone.ideal_pct}%
+          (to {inr2(zone.ideal_to)})</span>
+        <span><i className="sw sw-now" /> now {inr2(price)}</span>
+      </div>
+    </>
+  );
+}
+
 /** Full per-check reasoning for one stock, plus the position plan. */
 export function SetupDetail({ setup: s, scanId, onClose }: {
   setup: Setup; scanId: string | null; onClose: () => void;
@@ -115,6 +144,90 @@ export function SetupDetail({ setup: s, scanId, onClose }: {
           ))}
         </div>
       </div>
+
+      {/* --- entry zone --- */}
+      {sizing?.entry_zone && (
+        <div className="box">
+          <h4>Entry zone — where this is still a valid buy</h4>
+          <EntryZoneBar zone={sizing.entry_zone} price={s.close} />
+          <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>
+            Anchored to the 20 EMA at {inr2(sizing.entry_zone.anchor)}. Inside
+            the ideal band you are buying a pullback; nearer the ceiling the
+            stop sits further away, so the same risk buys fewer shares.
+          </div>
+        </div>
+      )}
+
+      {/* --- top-up --- */}
+      {sizing?.is_topup && (
+        <div className="box">
+          <h4>You already hold this</h4>
+          <div className="grid">
+            <Stat label="Held" value={`${sizing.held_qty} sh`}
+                  sub={`${inr(sizing.held_risk)} risk committed`} />
+            <Stat label="Full size" value={`${sizing.quantity} sh`}
+                  sub={`at ${sizing.risk_pct}% of account`} />
+            <Stat label="Room to add"
+                  value={<span className={sizing.remaining_qty > 0 ? "pos" : ""}>
+                    {sizing.remaining_qty} sh</span>}
+                  sub={inr(sizing.remaining_capital) + " more capital"} />
+            <Stat label="Budget free" value={inr(sizing.remaining_budget)}
+                  sub={`of ${inr(sizing.risk_budget)}`} />
+          </div>
+          <div className="meter" style={{ marginTop: 10 }}>
+            <i style={{ width: `${Math.min(
+              sizing.held_risk / Math.max(sizing.risk_budget, 1) * 100, 100)}%` }} />
+          </div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
+            The risk budget is per name, not per order — a partial position
+            leaves headroom rather than closing the door.
+          </div>
+        </div>
+      )}
+
+      {/* --- exits --- */}
+      {sizing && !sizing.error && sizing.exits?.length > 0 && (
+        <div className="box">
+          <h4>Exit ladder — reward against the same 1R</h4>
+          <div className="tbl-wrap">
+            <table className="tbl exit-tbl">
+              <thead><tr>
+                <th>Level</th><th className="num">Price</th>
+                <th className="num">Gain</th><th className="num">R:R</th>
+                <th>What to do</th>
+              </tr></thead>
+              <tbody>
+                <tr className="exit-stop">
+                  <td><b>Stop</b></td>
+                  <td className="num">{inr2(sizing.stop)}</td>
+                  <td className="num neg">
+                    −{(sizing.risk_per_share / sizing.entry * 100).toFixed(2)}%</td>
+                  <td className="num neg">−1.00R</td>
+                  <td className="muted">
+                    {sizing.stop_multiple}× ATR below entry — placed on fill</td>
+                </tr>
+                {sizing.exits.map((e) => (
+                  <tr key={e.atr_multiple}>
+                    <td>{e.atr_multiple}× ATR</td>
+                    <td className="num">{inr2(e.price)}</td>
+                    <td className="num pos">+{e.gain_pct.toFixed(2)}%</td>
+                    <td className="num"><b>{e.r_multiple.toFixed(2)}R</b></td>
+                    <td>
+                      <span style={{ fontWeight: 550 }}>{e.label}</span>
+                      <span className="muted"> — {e.note}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
+            1R is the stop distance ({inr2(sizing.risk_per_share)} per share), so
+            an exit at {sizing.stop_multiple}× ATR above entry is exactly 1:1.
+            The framework takes half off at 3× ATR and trails the rest.
+          </div>
+        </div>
+      )}
 
       {/* --- plan --- */}
       {sizing && !sizing.error && (
