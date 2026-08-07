@@ -105,6 +105,28 @@ class ScreenIn(BaseModel):
     min_turnover_cr: float | None = None
 
 
+class SimulateIn(BaseModel):
+    """A hypothetical stock, for the Education playground."""
+    close: float = 110.0
+    ema20: float = 108.0
+    sma50: float = 104.0
+    sma200: float = 100.0
+    rsi: float = 55.0
+    rsi_prev: float = 54.0
+    adx: float = 30.0
+    adx_prev: float = 28.0
+    plus_di: float = 30.0
+    minus_di: float = 15.0
+    macd_line: float = 2.0
+    macd_hist: float = 0.5
+    macd_hist_prev: float = 0.3
+    atr: float = 3.0
+    volume: float = 2e6
+    avg_volume: float = 1e6
+    stock_return_3m: float = 20.0
+    nifty_return_3m: float = 2.0
+
+
 class ScanIn(BaseModel):
     screen: str
     no_cache: bool = False
@@ -510,6 +532,40 @@ def api_scan_result(scan_id: str,
     return JSONResponse(_jsonable(s["result"]))
 
 
+@app.post("/api/simulate")
+def api_simulate(body: SimulateIn,
+                 ctx: ProfileContext = Depends(current_context)) -> dict:
+    """Evaluate a hypothetical stock against this profile's thresholds.
+
+    Runs the real engine rather than a second copy of the rules, so what the
+    Education playground teaches cannot drift from what the scanner does.
+    """
+    import pandas as pd
+
+    from ..core.indicators import Snapshot
+    from ..swing.evaluate import evaluate
+    from ..swing.ranking import annotate
+
+    snap = Snapshot(
+        symbol="EXAMPLE", date=pd.Timestamp.now(tz="Asia/Kolkata"),
+        close=body.close, prev_close=body.close,
+        ema20=body.ema20, sma50=body.sma50, sma200=body.sma200,
+        rsi=body.rsi, rsi_prev=body.rsi_prev,
+        adx=body.adx, adx_prev=body.adx_prev,
+        plus_di=body.plus_di, minus_di=body.minus_di,
+        macd_line=body.macd_line, macd_signal=body.macd_line - body.macd_hist,
+        macd_hist=body.macd_hist, macd_hist_prev=body.macd_hist_prev,
+        atr=body.atr, volume=body.volume, avg_volume=body.avg_volume,
+        turnover_cr=body.close * body.volume / 1e7,
+        ret_3m=body.stock_return_3m, bars=500, is_live_bar=False,
+    )
+    ev = evaluate(snap, body.nifty_return_3m, ctx.config,
+                  name="Example", sector="Example")
+    ev.risk = {"tradeable": True}
+    annotate([ev], ctx.config)
+    return _jsonable(ev.to_dict())
+
+
 # ---------------------------------------------------------------------------
 # Journal
 # ---------------------------------------------------------------------------
@@ -613,6 +669,8 @@ MODULES = [
      "description": "Define the universes you scan"},
     {"id": "settings", "label": "Settings", "icon": "sliders", "group": "Configure",
      "description": "Thresholds, ranking and account, per profile"},
+    {"id": "learn", "label": "Learn", "icon": "book", "group": "Understand",
+     "description": "What every term means, and how the rules fit together"},
 ]
 
 PLANNED_MODULES = [

@@ -22,6 +22,7 @@ export function Journal() {
   const [reasons, setReasons] = useState<string[]>([]);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [detail, setDetail] = useState<Trade | null>(null);
+  const [adding, setAdding] = useState(false);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
@@ -76,6 +77,11 @@ export function Journal() {
           <h1>Journal</h1>
           <div className="sub">Record every trade, then change rules from evidence</div>
         </div>
+        <div className="topbar-actions">
+          <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
+            Log a trade
+          </Button>
+        </div>
       </div>
 
       <div className="page">
@@ -122,6 +128,10 @@ export function Journal() {
         <TradeDetail trade={detail} reasons={reasons}
                      onClose={() => setDetail(null)}
                      onChanged={() => { setDetail(null); load(); }} />
+      )}
+      {adding && (
+        <AddTrade onClose={() => setAdding(false)}
+                  onSaved={() => { setAdding(false); load(); }} />
       )}
     </>
   );
@@ -335,6 +345,106 @@ function TradeDetail({ trade: t, reasons, onClose, onChanged }: {
         <Button variant="danger" size="sm" icon="trash" onClick={remove}>
           Delete trade
         </Button>
+      </div>
+    </Modal>
+  );
+}
+
+
+/** Log a trade by hand.
+ *
+ * Logging from a scan row captures all 23 entry fields; this does not, so the
+ * trade cannot contribute to the signal analysis. The form says so rather than
+ * letting you discover it later when the numbers look thin. */
+function AddTrade({ onClose, onSaved }: {
+  onClose: () => void; onSaved: () => void;
+}) {
+  const [symbol, setSymbol] = useState("");
+  const [setup, setSetup] = useState("A");
+  const [price, setPrice] = useState("");
+  const [stop, setStop] = useState("");
+  const [qty, setQty] = useState("");
+  const [when, setWhen] = useState("");
+  const [notes, setNotes] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const entry = Number(price), stopN = Number(stop), qtyN = Number(qty);
+  const oneR = entry && stopN && qtyN ? (entry - stopN) * qtyN : null;
+
+  async function save() {
+    if (!symbol || !entry || !stopN || !qtyN) {
+      setError("Symbol, entry, stop and quantity are all required");
+      return;
+    }
+    setBusy(true); setError("");
+    try {
+      await api.addTrade({
+        symbol: symbol.trim().toUpperCase(), setup,
+        entry_price: entry, stop_price: stopN, quantity: qtyN,
+        entry_date: when || null, notes: notes || null,
+      });
+      onSaved();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Could not save");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title="Log a trade" onClose={onClose}>
+      {error && <Note tone="fail">{error}</Note>}
+      <div className="grid" style={{ gridTemplateColumns: "repeat(3, 1fr)" }}>
+        <Field label="Symbol">
+          <input value={symbol} autoFocus placeholder="AUROPHARMA"
+                 onChange={(e) => setSymbol(e.target.value)} />
+        </Field>
+        <Field label="Setup">
+          <select value={setup} onChange={(e) => setSetup(e.target.value)}>
+            <option value="A">A</option><option value="B">B</option>
+          </select>
+        </Field>
+        <Field label="Entry date" hint="Defaults to today.">
+          <input type="date" value={when} onChange={(e) => setWhen(e.target.value)} />
+        </Field>
+        <Field label="Entry price">
+          <input type="number" step="0.05" value={price}
+                 onChange={(e) => setPrice(e.target.value)} />
+        </Field>
+        <Field label="Stop price" hint="Must be below entry.">
+          <input type="number" step="0.05" value={stop}
+                 onChange={(e) => setStop(e.target.value)} />
+        </Field>
+        <Field label="Quantity">
+          <input type="number" value={qty}
+                 onChange={(e) => setQty(e.target.value)} />
+        </Field>
+      </div>
+
+      {oneR != null && oneR > 0 && (
+        <div className="grid" style={{ marginTop: 14 }}>
+          <Stat label="1R" value={inr(oneR)} sub="risked if the stop is hit" />
+          <Stat label="Capital" value={inr(entry * qtyN)} sub="deployed" />
+        </div>
+      )}
+
+      <div style={{ marginTop: 14 }}>
+        <Field label="Notes" hint="Why you took it.">
+          <input value={notes} onChange={(e) => setNotes(e.target.value)} />
+        </Field>
+      </div>
+
+      <Note tone="info">
+        Logged by hand, so the entry-condition fields stay empty and this trade
+        cannot feed the signal analysis. To capture all 23 fields, open the
+        setup in the Scanner and use <b>Log this trade</b> there instead.
+      </Note>
+
+      <div style={{ marginTop: 14, display: "flex", gap: 8 }}>
+        <Button variant="primary" onClick={save} disabled={busy}>
+          {busy ? "Saving…" : "Save trade"}
+        </Button>
+        <Button onClick={onClose}>Cancel</Button>
       </div>
     </Modal>
   );

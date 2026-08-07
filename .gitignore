@@ -14,8 +14,8 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
+/lib/
+/lib64/
 parts/
 sdist/
 var/
@@ -229,7 +229,8 @@ __marimo__/
 # profile containing that profile's journal, positions and screens.
 data/
 journal.db
-journal.db-journal
+journal.db-*
+journal.db.migrated
 positions.json
 *.db-wal
 *.db-shm

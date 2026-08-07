@@ -32,8 +32,16 @@ export function TooltipHost({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const hide = () => setTip(null);
+    // Scrolling strands the tooltip away from its anchor; a route change
+    // unmounts the anchor entirely and would otherwise leave it on screen.
     window.addEventListener("scroll", hide, true);
-    return () => window.removeEventListener("scroll", hide, true);
+    window.addEventListener("hashchange", hide);
+    document.addEventListener("mousedown", hide);
+    return () => {
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("hashchange", hide);
+      document.removeEventListener("mousedown", hide);
+    };
   }, []);
 
   return (
@@ -49,24 +57,35 @@ export function TooltipHost({ children }: { children: ReactNode }) {
   );
 }
 
-/** A label plus an (i) affordance when the glossary knows the term. */
-export function Term({ children }: { children: string }) {
+/** The (i) affordance itself, for callers that supply their own text. */
+export function InfoDot({ text, label }: { text: string; label: string }) {
   const setTip = useContext(TipCtx);
-  const text = lookup(children);
-  if (!text) return <>{children}</>;
   const show = (e: React.MouseEvent | React.FocusEvent) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     setTip({ text, x: r.left + r.width / 2, y: r.bottom });
   };
   return (
+    <button className="term-i" onMouseEnter={show} onFocus={show}
+            onMouseLeave={() => setTip(null)} onBlur={() => setTip(null)}
+            onClick={(e) => e.stopPropagation()}
+            aria-label={`What is ${label}?`} type="button">
+      <Icon name="info" size={11} />
+    </button>
+  );
+}
+
+/** A label plus an (i) affordance.
+ *
+ * `help` wins when given; otherwise the glossary is consulted. Settings labels
+ * are raw config keys, which the glossary cannot disambiguate, so those pass
+ * their own text. */
+export function Term({ children, help }: { children: string; help?: string }) {
+  const text = help ?? lookup(children);
+  if (!text) return <>{children}</>;
+  return (
     <span className="term">
       {children}
-      <button className="term-i" onMouseEnter={show} onFocus={show}
-              onMouseLeave={() => setTip(null)} onBlur={() => setTip(null)}
-              onClick={(e) => e.stopPropagation()}
-              aria-label={`What is ${children}?`} type="button">
-        <Icon name="info" size={11} />
-      </button>
+      <InfoDot text={text} label={children} />
     </span>
   );
 }
@@ -116,12 +135,12 @@ export function Button({ children, variant = "ghost", icon, size = "md", ...rest
   );
 }
 
-export function Field({ label, hint, children }: {
-  label: string; hint?: string; children: ReactNode;
+export function Field({ label, hint, help, children }: {
+  label: string; hint?: string; help?: string; children: ReactNode;
 }) {
   return (
     <label className="field">
-      <span className="field-l"><Term>{label}</Term></span>
+      <span className="field-l"><Term help={help}>{label}</Term></span>
       {children}
       {hint && <span className="field-h">{hint}</span>}
     </label>

@@ -1,0 +1,242 @@
+/* Typed client for the Python API.
+ *
+ * Cookies carry the session, so every request sends credentials and a 401 is
+ * treated as "signed out" rather than as an error the caller must handle. */
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    credentials: "same-origin",
+    headers: init?.body ? { "Content-Type": "application/json" } : undefined,
+    ...init,
+  });
+  const text = await res.text();
+  const data = text ? safeParse(text) : null;
+  if (!res.ok) {
+    const detail =
+      (data && typeof data === "object" && "detail" in data
+        ? String((data as { detail: unknown }).detail)
+        : "") || `${res.status} ${res.statusText}`;
+    throw new ApiError(res.status, detail);
+  }
+  return data as T;
+}
+
+function safeParse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+const get = <T,>(p: string) => request<T>(p);
+const post = <T,>(p: string, body?: unknown) =>
+  request<T>(p, { method: "POST", body: body ? JSON.stringify(body) : undefined });
+const put = <T,>(p: string, body: unknown) =>
+  request<T>(p, { method: "PUT", body: JSON.stringify(body) });
+const patch = <T,>(p: string, body: unknown) =>
+  request<T>(p, { method: "PATCH", body: JSON.stringify(body) });
+const del = <T,>(p: string) => request<T>(p, { method: "DELETE" });
+
+/* ---------------- types ---------------- */
+
+export interface AppUser {
+  id: number; username: string; display_name: string;
+  is_admin: boolean; created_at: string; last_login_at: string | null;
+}
+export interface AppProfile {
+  id: number; slug: string; label: string;
+  overrides: Record<string, unknown>; created_at: string;
+}
+export interface ModuleDef {
+  id: string; label: string; icon: string; group: string; description: string;
+}
+export interface FunnelStage { id: string; label: string; hint: string; }
+export interface Bootstrap {
+  app: { name: string; version: string };
+  needs_setup: boolean;
+  funnel_stages: FunnelStage[];
+  modules: ModuleDef[];
+  planned_modules: ModuleDef[];
+}
+export interface Check {
+  id: string; layer: string; name: string; state: string; mark: string;
+  value: string; detail: string; score: number; max_score: number;
+  upgrade: string | null; margin: number | null; fragile: boolean;
+}
+export interface Setup {
+  symbol: string; name: string; sector: string; setup: string;
+  provisional_a: boolean; soft_conditions: number; quality_score: number;
+  rank: number; rank_mode: string; rank_value: number;
+  ranks: Record<string, number>; rank_positions: Record<string, number>;
+  rank_components: Record<string, number>;
+  points_breakdown: Record<string, number>; tier: string; tier_note: string;
+  rs: number | null; eliminated_by: string | null;
+  upgrade_triggers: string[]; warnings: string[];
+  market_cap_cr: number | null; checks: Check[];
+  risk: { tradeable?: boolean; blockers?: string[]; checks?: RiskCheck[];
+          sizing?: Sizing };
+  date: string; close: number; ema20: number; sma50: number; sma200: number;
+  ema_band_pct: number; rsi: number; adx: number; plus_di: number;
+  minus_di: number; macd_line: number; macd_hist: number; atr: number;
+  volume: number; avg_volume: number; turnover_cr: number; is_live_bar: boolean;
+}
+export interface RiskCheck {
+  id: string; name: string; pass: boolean; value: string; detail: string;
+  warning?: string;
+}
+export interface Sizing {
+  entry: number; stop: number; quantity: number; capital_required: number;
+  capital_at_risk: number; breakeven_trigger: number; target_3atr: number;
+  atr: number; stop_multiple: number; risk_pct: number; base_risk_pct: number;
+  regime_multiplier: number; cap_note?: string; error?: string;
+}
+export interface RegimeCheck {
+  name: string; pass: boolean; value: string; detail: string;
+}
+export interface Regime {
+  regime: string; label: string; reason: string; as_of: string;
+  max_positions: number; max_total_risk_pct: number; size_multiplier: number;
+  allows_new_entries: boolean; vix: number; checks: RegimeCheck[];
+  warnings: string[];
+}
+export interface ScanResult {
+  screen: string; screen_label: string; regime: Regime;
+  a_setups: Setup[]; b_setups: Setup[]; eliminated: Setup[];
+  skipped: { symbol: string; reason: string; stage: string }[];
+  portfolio: { positions: Position[]; count: number; total_risk: number;
+               sector_counts: Record<string, number> };
+  health: Record<string, number>;
+  counts: { A: number; B: number; eliminated: number; skipped: number;
+            tradeable: number };
+  scanned: number; duration_s: number; ranking_mode: string;
+  warnings: string[]; started_at: string; finished_at: string;
+}
+export interface ScanStatus {
+  id: string; status: "running" | "done" | "error"; stage: string;
+  done: number; total: number; screen: string;
+  funnel: Record<string, number>; error?: string;
+}
+export interface Position {
+  symbol: string; setup: string; entry_date: string; entry_price: number;
+  stop_price: number; quantity: number; sector: string | null;
+  risk_amount: number; upgrade_trigger: string | null;
+}
+export interface Trade {
+  id: number; symbol: string; name: string | null; sector: string | null;
+  setup: string; entry_date: string; entry_price: number; stop_price: number;
+  quantity: number; is_open: boolean; initial_risk: number;
+  pnl: number | null; pnl_pct: number | null; r_multiple: number | null;
+  days_held: number | null; exit_price: number | null; exit_date: string | null;
+  exit_reason: string | null; notes: string | null;
+  rs_at_entry: number | null; ema_band_at_entry: number | null;
+  rsi_at_entry: number | null; adx_at_entry: number | null;
+  plus_di_at_entry: number | null; minus_di_at_entry: number | null;
+  macd_line_at_entry: number | null; macd_hist_at_entry: number | null;
+  volume_ratio: number | null; ema_stack: string | null;
+  vix_at_entry: number | null; regime_at_entry: string | null;
+  quality_score: number | null; rank_at_entry: number | null;
+  rank_mode: string | null; ranks: Record<string, number>;
+  upgrade_trigger: string | null;
+}
+export interface Stats {
+  n: number; win_rate: number; avg_r: number; total_r: number;
+  profit_factor: number | null; best_r: number; worst_r: number;
+}
+export interface Analysis {
+  closed_count: number; open_count: number; ready: boolean; reliable: boolean;
+  notes: string[]; overall: Stats;
+  by_setup?: Record<string, Stats>;
+  by_signal?: Record<string, { yes: Stats; no: Stats; edge_r: number | null;
+                               reliable: boolean }>;
+  by_regime?: Record<string, Stats>;
+  by_vix_band?: Record<string, Stats>;
+  by_entry_location?: Record<string, Stats>;
+  by_rank?: Record<string, Record<string, Stats>>;
+  by_exit_reason?: Record<string, Stats>;
+  holding_days?: { median: number; avg: number; min: number; max: number };
+}
+export interface ScreenDef {
+  name: string; label: string; description: string; source: string;
+  index: string | null; symbols: string[];
+  overrides: Record<string, unknown>;
+}
+export interface SettingsField {
+  path: string[]; key: string; label: string;
+  type: "integer" | "number" | "boolean" | "string" | "enum";
+  default: unknown; options?: string[];
+}
+export interface SettingsPayload {
+  schema: { group: string; fields: SettingsField[] }[];
+  overrides: Record<string, unknown>;
+  effective: Record<string, unknown>;
+  profile: AppProfile;
+}
+
+/* ---------------- endpoints ---------------- */
+
+export const api = {
+  bootstrap: () => get<Bootstrap>("/api/bootstrap"),
+
+  setup: (b: { username: string; password: string; display_name?: string }) =>
+    post<{ user: AppUser; profiles: AppProfile[] }>("/api/auth/setup", b),
+  login: (b: { username: string; password: string }) =>
+    post<{ user: AppUser; profiles: AppProfile[] }>("/api/auth/login", b),
+  logout: () => post<{ ok: boolean }>("/api/auth/logout"),
+  me: () => get<{ user: AppUser; profiles: AppProfile[];
+                  active_profile: AppProfile }>("/api/auth/me"),
+  changePassword: (b: { current_password: string; new_password: string }) =>
+    post<{ ok: boolean }>("/api/auth/password", b),
+
+  users: () => get<{ users: AppUser[] }>("/api/users"),
+  createUser: (b: { username: string; password: string; display_name?: string }) =>
+    post<AppUser>("/api/users", b),
+  deleteUser: (id: number) => del<{ deleted: number }>(`/api/users/${id}`),
+
+  profiles: () => get<{ profiles: AppProfile[]; active_id: number }>("/api/profiles"),
+  createProfile: (b: { slug: string; label: string }) =>
+    post<AppProfile>("/api/profiles", b),
+  activateProfile: (id: number) => post<AppProfile>(`/api/profiles/${id}/activate`),
+  renameProfile: (id: number, label: string) =>
+    patch<AppProfile>(`/api/profiles/${id}`, { label }),
+  deleteProfile: (id: number) => del<{ deleted: number }>(`/api/profiles/${id}`),
+
+  settings: () => get<SettingsPayload>("/api/settings"),
+  saveSettings: (overrides: Record<string, unknown>) =>
+    put<AppProfile>("/api/settings", { overrides }),
+  resetSettings: () => post<AppProfile>("/api/settings/reset"),
+
+  screens: () => get<{ screens: ScreenDef[]; indices: string[] }>("/api/screens"),
+  saveScreen: (b: Record<string, unknown>) =>
+    post<{ saved: string; path: string }>("/api/screens", b),
+  deleteScreen: (name: string) =>
+    del<{ deleted: string }>(`/api/screens/${encodeURIComponent(name)}`),
+
+  regime: () => get<Regime>("/api/regime"),
+  positions: () => get<ScanResult["portfolio"] & { source: string }>("/api/positions"),
+
+  startScan: (screen: string, noCache: boolean) =>
+    post<{ scan_id: string }>("/api/scan", { screen, no_cache: noCache }),
+  scanStatus: (id: string) => get<ScanStatus>(`/api/scan/${id}`),
+  scanResult: (id: string) => get<ScanResult>(`/api/scan/${id}/result`),
+
+  simulate: (b: Record<string, number>) => post<Setup>("/api/simulate", b),
+
+  trades: () => get<{ trades: Trade[]; exit_reasons: string[];
+                      totals: { open: number; closed: number; total_r: number } }>(
+    "/api/journal/trades"),
+  addTrade: (b: Record<string, unknown>) =>
+    post<{ id: number; captured_from_scan: boolean }>("/api/journal/trades", b),
+  closeTrade: (id: number, b: Record<string, unknown>) =>
+    post<Trade>(`/api/journal/trades/${id}/close`, b),
+  deleteTrade: (id: number) => del<{ deleted: number }>(`/api/journal/trades/${id}`),
+  journalStats: () => get<Analysis>("/api/journal/stats"),
+};

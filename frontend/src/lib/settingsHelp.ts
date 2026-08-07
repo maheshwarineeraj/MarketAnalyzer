@@ -1,0 +1,92 @@
+/* Per-setting explanations, keyed by the full config path.
+ *
+ * Settings labels are config keys ("band_min", "adx_strong"), which carry no
+ * meaning on their own. The generic glossary is keyed by display label and
+ * cannot disambiguate these, so each setting gets its own entry: what it does,
+ * and what happens if you move it. */
+
+export const SETTINGS_HELP: Record<string, string> = {
+  // --- account ---
+  "account.size":
+    "Your total swing-trading capital in rupees. Every position size is a percentage of this, so getting it wrong scales every trade you take.",
+  "account.risk_per_trade_pct.A":
+    "Percentage of the account risked on one A-setup. Risk means the distance from entry to stop, not the amount deployed. The framework suggests 1%.",
+  "account.risk_per_trade_pct.B":
+    "Percentage risked on one B-setup. Half the A figure, because a B-setup has a condition short of a full pass.",
+  "account.smallcap_mcap_cr":
+    "Market cap below which a stock is treated as small or mid cap and its position size is shaved. Framework default ₹10,000 Cr.",
+  "account.smallcap_haircut_pct":
+    "How much to shave off a small-cap position. Smaller companies gap harder on news, and a stop cannot protect you across a gap.",
+
+  // --- regime ---
+  "regime.nifty_slope_lookback":
+    "How many sessions back to compare the 50 DMA against, to decide whether it is rising. Shorter reacts faster and whipsaws more.",
+  "regime.vix_direction_lookback":
+    "Sessions back to compare VIX against for the rising/falling call. The framework specifies 3.",
+  "regime.vix_full_risk_below":
+    "VIX below this is a calm market — full position sizes. Raising it means trading full size into more volatility.",
+  "regime.vix_half_risk_below":
+    "VIX below this but above the full-risk level means half size. Above it, no new buys unless fear is already falling.",
+  "regime.half_risk_rejects_a_setups":
+    "The framework labels Half Risk 'B-setups only'. Off (default) reads that as a sizing instruction and halves everything. On refuses A-setups outright on those days.",
+
+  // --- relative strength ---
+  "relative_strength.lookback_sessions":
+    "Sessions used for the 3-month relative strength comparison. 63 ≈ 3 months. Shorter is noisier; longer buries a recent trend change.",
+  "relative_strength.min_rs_pct":
+    "Minimum outperformance versus Nifty to pass Layer 1. Zero means simply 'positive'. Raising it demands clearer leadership.",
+  "relative_strength.spike_filter.action":
+    "Extension, off by default. Detects a 3-month return carried by a single news week. 'flag' caps such a setup at B; 'eliminate' drops it; 'off' is pure framework behaviour.",
+
+  // --- structure ---
+  "structure.band_ideal_max":
+    "Upper edge of the ideal entry zone above the 20 EMA. Inside this band you are buying a pullback rather than chasing.",
+  "structure.band_acceptable_max":
+    "Above this, the setup can no longer be an A. Still tradeable as a B, but the entry is getting extended.",
+  "structure.band_borderline_max":
+    "Hard ceiling. Further above the 20 EMA than this and the stock is eliminated for chasing — your stop would sit too far below.",
+  "structure.band_min":
+    "How far BELOW the 20 EMA is still acceptable. 0 means price must be at or above it. Negative values allow deeper pullbacks, capped at a B-setup.",
+
+  // --- momentum ---
+  "momentum.rsi_weak_below":
+    "RSI under this counts as no momentum at all — the stock is falling, not resting.",
+  "momentum.rsi_recovering_below":
+    "Between the weak level and this, RSI is recovering. It only counts if ADX and MACD are both full passes.",
+  "momentum.rsi_healthy_max":
+    "Top of the healthy RSI zone. Above this, momentum is getting extended and the setup cannot be an A.",
+  "momentum.rsi_borderline_max":
+    "Above this RSI is overbought and the stock is eliminated. Buying here means buying from whoever is taking profits.",
+  "momentum.adx_trend_exists":
+    "ADX above this means a trend exists rather than noise. Below it, price is drifting and there is nothing to ride.",
+  "momentum.adx_strong":
+    "ADX above this is a strong trend and scores a full pass. Between the two ADX levels the setup is capped at B.",
+
+  // --- classification ---
+  "classification.max_soft_conditions_for_B":
+    "How many checks may sit short of a full pass and still qualify as a B. 0 means no limit — the framework's literal checklist. Setting 1 applies its stricter 'one specific condition failing' wording.",
+
+  // --- portfolio ---
+  "portfolio.max_per_sector":
+    "Most open positions allowed in one sector. Stops correlated names from becoming a single concentrated bet.",
+  "portfolio.atr_stop_multiple":
+    "Stop distance in ATRs below entry. Wider survives normal noise but risks more per share, so it buys fewer shares.",
+  "portfolio.earnings_blackout_sessions":
+    "Block entry if results are due within this many sessions. Results gap a stock either way and a stop cannot manage that.",
+
+  // --- liquidity ---
+  "liquidity.min_mcap_cr":
+    "Minimum market cap in ₹ crore. Applied before any layer runs, to keep tiny illiquid names out of the scan entirely.",
+  "liquidity.min_turnover_cr":
+    "Minimum median daily traded value in ₹ crore. Guards against names you can enter but not exit at a sane price.",
+
+  // --- ranking ---
+  "ranking.mode":
+    "Which ranking decides the order when more setups qualify than you have slots. points = the 20-point scorecard; composite = continuous; quality = how cleanly it passes; rs = pure relative strength.",
+  "ranking.a_setups_outrank_b":
+    "On (default), every A-setup ranks above every B regardless of score, because Layer 4 is a hard gate. Off ranks purely on the score.",
+};
+
+export function settingHelp(path: string[]): string | undefined {
+  return SETTINGS_HELP[path.join(".")];
+}

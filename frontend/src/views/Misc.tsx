@@ -7,6 +7,7 @@ import {
   Badge, Button, Card, DataTable, Empty, Field, Modal, Note, Spinner, Stat,
   type Column,
 } from "../components/ui";
+import { settingHelp } from "../lib/settingsHelp";
 
 const inr = (n: number | null | undefined) =>
   n == null ? "—" : "₹" + Math.round(n).toLocaleString("en-IN");
@@ -97,6 +98,7 @@ export function Positions() {
 export function Screens({ onChanged }: { onChanged: () => void }) {
   const [screens, setScreens] = useState<ScreenDef[] | null>(null);
   const [indices, setIndices] = useState<string[]>([]);
+  const [editing, setEditing] = useState<ScreenDef | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
 
@@ -144,41 +146,63 @@ export function Screens({ onChanged }: { onChanged: () => void }) {
                            render: (r) => <span className="wrap muted">
                              {r.description}</span> },
                          { key: "act", label: "", render: (r) => (
-                             <Button size="sm" variant="danger" icon="trash"
-                                     onClick={() => remove(r.name)} />
+                             <span style={{ display: "flex", gap: 6 }}>
+                               <Button size="sm" onClick={() => setEditing(r)}>
+                                 Edit
+                               </Button>
+                               <Button size="sm" variant="danger" icon="trash"
+                                       onClick={() => remove(r.name)} />
+                             </span>
                            ) },
                        ]} />
           </Card>
         )}
       </div>
-      {creating && (
-        <NewScreen indices={indices} onClose={() => setCreating(false)}
-                   onSaved={async () => {
-                     setCreating(false); await load(); onChanged();
-                   }} />
+      {(creating || editing) && (
+        <ScreenForm indices={indices} existing={editing}
+                    onClose={() => { setCreating(false); setEditing(null); }}
+                    onSaved={async () => {
+                      setCreating(false); setEditing(null);
+                      await load(); onChanged();
+                    }} />
       )}
     </>
   );
 }
 
-function NewScreen({ indices, onClose, onSaved }: {
-  indices: string[]; onClose: () => void; onSaved: () => void;
+/** Create or edit a screen.
+ *
+ * Editing a built-in writes a copy into the profile's own screens directory,
+ * which then shadows the shared one. The shipped file is never modified, so a
+ * profile can retune `nifty500` without changing it for anyone else — and
+ * deleting the copy restores the original.
+ */
+function ScreenForm({ indices, existing, onClose, onSaved }: {
+  indices: string[]; existing: ScreenDef | null;
+  onClose: () => void; onSaved: () => void;
 }) {
-  const [name, setName] = useState("");
-  const [label, setLabel] = useState("");
-  const [source, setSource] = useState<"symbols" | "index">("symbols");
-  const [index, setIndex] = useState(indices[0] ?? "NIFTY500");
-  const [symbols, setSymbols] = useState("");
-  const [mcap, setMcap] = useState("0");
-  const [turn, setTurn] = useState("0");
+  const liq = (existing?.overrides as { liquidity?: Record<string, number> })
+    ?.liquidity ?? {};
+  const [name, setName] = useState(existing?.name ?? "");
+  const [label, setLabel] = useState(existing?.label ?? "");
+  const [description, setDescription] = useState(existing?.description ?? "");
+  const [source, setSource] =
+    useState<"symbols" | "index">((existing?.source as "symbols" | "index") ?? "symbols");
+  const [index, setIndex] = useState(existing?.index ?? indices[0] ?? "NIFTY500");
+  const [symbols, setSymbols] = useState((existing?.symbols ?? []).join(", "));
+  const [mcap, setMcap] = useState(String(liq.min_mcap_cr ?? 0));
+  const [turn, setTurn] = useState(String(liq.min_turnover_cr ?? 0));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const isEdit = !!existing;
 
   async function save() {
     setBusy(true); setError("");
     try {
       await api.saveScreen({
-        name, label: label || name, source, index: source === "index" ? index : null,
+        name, label: label || name, description, source,
+        index: source === "index" ? index : null,
         symbols: source === "symbols"
           ? symbols.split(/[\s,]+/).filter(Boolean) : [],
         min_mcap_cr: Number(mcap) || 0, min_turnover_cr: Number(turn) || 0,
@@ -190,10 +214,12 @@ function NewScreen({ indices, onClose, onSaved }: {
   }
 
   return (
-    <Modal title="New screen" onClose={onClose}>
+    <Modal title={isEdit ? `Edit screen — ${existing!.name}` : "New screen"}
+           onClose={onClose}>
       {error && <Note tone="fail">{error}</Note>}
       <div className="grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
-        <Field label="Name" hint="Lowercase, no spaces.">
+        <Field label="Name" hint={isEdit ? "Renaming creates a separate screen."
+                                         : "Lowercase, no spaces."}>
           <input value={name} onChange={(e) => setName(e.target.value)}
                  placeholder="my-momentum" />
         </Field>
@@ -215,13 +241,14 @@ function NewScreen({ indices, onClose, onSaved }: {
             </select>
           </Field>
         )}
-        <Field label="Min mcap ₹Cr">
+        <Field label="Min mcap ₹Cr" help="Skip anything smaller before any layer runs. 0 disables the check.">
           <input type="number" value={mcap} onChange={(e) => setMcap(e.target.value)} />
         </Field>
-        <Field label="Min turnover ₹Cr">
+        <Field label="Min turnover ₹Cr" help="Median daily traded value. Guards against names you can enter but not exit.">
           <input type="number" value={turn} onChange={(e) => setTurn(e.target.value)} />
         </Field>
       </div>
+
       {source === "symbols" && (
         <div style={{ marginTop: 14 }}>
           <Field label="Symbols" hint="Comma or newline separated NSE tickers.">
@@ -230,9 +257,25 @@ function NewScreen({ indices, onClose, onSaved }: {
           </Field>
         </div>
       )}
+
+      <div style={{ marginTop: 14 }}>
+        <Field label="Description" hint="Shown in the screens list.">
+          <input value={description}
+                 onChange={(e) => setDescription(e.target.value)} />
+        </Field>
+      </div>
+
+      {isEdit && (
+        <Note tone="info">
+          Saving writes this screen into your profile. If it is one of the
+          built-ins, your copy shadows the shipped file rather than replacing
+          it — delete your copy to go back to the original.
+        </Note>
+      )}
+
       <div style={{ marginTop: 16, display: "flex", gap: 8 }}>
         <Button variant="primary" onClick={save} disabled={busy || !name}>
-          {busy ? "Saving…" : "Save screen"}
+          {busy ? "Saving…" : isEdit ? "Save changes" : "Create screen"}
         </Button>
         <Button onClick={onClose}>Cancel</Button>
       </div>
@@ -347,7 +390,7 @@ function SettingInput({ field: f, value, onChange }: {
 }) {
   const changed = value !== f.default;
   return (
-    <Field label={f.label}
+    <Field label={f.label} help={settingHelp(f.path)}
            hint={changed ? `default ${String(f.default)}` : undefined}>
       {f.type === "boolean" ? (
         <select value={String(value)}

@@ -4,8 +4,8 @@ import { Button, Card, Field, Note, Spinner } from "../components/ui";
 import { Icon } from "../components/Icon";
 
 /** Sign-in, or first-run account creation when no user exists yet. */
-export function Auth({ needsSetup, onDone, version }: {
-  needsSetup: boolean; onDone: () => void; version: string;
+export function Auth({ needsSetup, onDone }: {
+  needsSetup: boolean; onDone: () => void;
 }) {
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -40,10 +40,7 @@ export function Auth({ needsSetup, onDone, version }: {
       <div className="auth-card">
         <div className="auth-brand">
           <span className="brand-mark"><Icon name="trendUp" size={17} /></span>
-          <div>
-            <div className="brand-name">Market Analyzer</div>
-            <div className="brand-ver">v{version}</div>
-          </div>
+          <div className="brand-name">Market Analyzer</div>
         </div>
 
         <Card>

@@ -9,6 +9,7 @@ import { Auth } from "./views/Auth";
 import { Scanner } from "./views/Scanner";
 import { Journal } from "./views/Journal";
 import { Positions, Screens, Settings } from "./views/Misc";
+import { Learn } from "./views/Learn";
 
 type Theme = "light" | "dark";
 
@@ -77,7 +78,7 @@ export default function App() {
 
   if (!user) {
     return (
-      <Auth needsSetup={boot.needs_setup} version={boot.app.version}
+      <Auth needsSetup={boot.needs_setup}
             onDone={() => { setReady(false); refreshSession(); }} />
     );
   }
@@ -96,10 +97,7 @@ export default function App() {
         <nav className="side">
           <div className="brand">
             <span className="brand-mark"><Icon name="trendUp" size={17} /></span>
-            <div>
-              <div className="brand-name">{boot.app.name}</div>
-              <div className="brand-ver">v{boot.app.version}</div>
-            </div>
+            <div className="brand-name">{boot.app.name}</div>
           </div>
 
           {[...groups].map(([group, items]) => (
@@ -170,6 +168,7 @@ export default function App() {
           {view === "journal" && <Journal />}
           {view === "positions" && <Positions />}
           {view === "screens" && <Screens onChanged={reloadScreens} />}
+          {view === "learn" && <Learn />}
           {view === "settings" && active && (
             <Settings profile={active} onProfilesChanged={refreshSession} />
           )}
