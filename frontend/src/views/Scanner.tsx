@@ -4,7 +4,7 @@ import {
   type ScreenDef, type Setup,
 } from "../lib/api";
 import {
-  Badge, Button, Card, DataTable, Empty, Note, Spinner, Stat,
+  Badge, Button, Card, CapTier, DataTable, Empty, Note, Spinner, Stat,
   type Column,
 } from "../components/ui";
 import { ScanFunnel } from "../components/ScanFunnel";
@@ -110,6 +110,8 @@ export function Scanner({ boot, screens, onScanned }: {
       sort: (r) => r.quality_score, render: (r) => r.quality_score.toFixed(0) },
     { key: "close", label: "Price", num: true, sort: (r) => r.close,
       render: (r) => inr2(r.close) },
+    { key: "cap_tier", label: "Cap", sort: (r) => r.market_cap_cr,
+      render: (r) => <CapTier tier={r.cap_tier} mcapCr={r.market_cap_cr} /> },
     { key: "sector", label: "Sector", sort: (r) => r.sector,
       render: (r) => <span className="muted">{r.sector}</span> },
     { key: "status", label: "Status", render: (r) =>

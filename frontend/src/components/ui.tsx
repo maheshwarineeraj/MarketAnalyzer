@@ -90,6 +90,39 @@ export function Term({ children, help }: { children: string; help?: string }) {
   );
 }
 
+/** Market-cap tier badge.
+ *
+ * India classifies by RANK, not by absolute value: SEBI puts the top 100
+ * companies in large cap, 101-250 in mid, and everything past 250 in small.
+ * A profitable ₹37,000 Cr company is therefore a small cap here, which
+ * surprises people often enough to be worth spelling out. */
+export function CapTier({ tier, mcapCr }: {
+  tier: string; mcapCr?: number | null;
+}) {
+  if (!tier || tier === "unknown") return null;
+  const copy: Record<string, { label: string; tone: "pass" | "accent" | "warn" | "fail"; why: string }> = {
+    large: { label: "Large cap", tone: "accent",
+      why: "Among the 100 largest listed companies by market cap. Deepest liquidity and the smallest gap risk." },
+    mid: { label: "Mid cap", tone: "pass",
+      why: "Ranked 101-250 by market cap. More volatile than large caps, still well traded." },
+    small: { label: "Small cap", tone: "warn",
+      why: "Ranked beyond 250 by market cap. India classifies by rank, not value — a large-sounding company can still sit here. Expect wider spreads and harder gaps." },
+    micro: { label: "Micro cap", tone: "fail",
+      why: "Outside the top 500. Thin trading and severe gap risk; the framework's liquidity gate removes most of these before any layer runs." },
+  };
+  const c = copy[tier];
+  if (!c) return null;
+  const extra = mcapCr && mcapCr < 10000
+    ? " Below ₹10,000 Cr, so Layer 5D shaves the position size for gap risk."
+    : "";
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center" }}>
+      <Badge tone={c.tone} soft>{c.label}</Badge>
+      <InfoDot text={c.why + extra} label={c.label} />
+    </span>
+  );
+}
+
 /* ==========================================================================
    Layout + display primitives
    ========================================================================== */

@@ -81,7 +81,7 @@ export interface Setup {
   points_breakdown: Record<string, number>; tier: string; tier_note: string;
   rs: number | null; eliminated_by: string | null;
   upgrade_triggers: string[]; warnings: string[];
-  market_cap_cr: number | null; checks: Check[];
+  market_cap_cr: number | null; cap_tier: string; checks: Check[];
   risk: { tradeable?: boolean; blockers?: string[]; checks?: RiskCheck[];
           sizing?: Sizing };
   date: string; close: number; ema20: number; sma50: number; sma200: number;

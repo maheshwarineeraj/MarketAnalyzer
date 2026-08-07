@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api, ApiError, type Setup } from "../lib/api";
-import { Badge, Button, Field, Modal, Note, Stat } from "./ui";
+import { Badge, Button, CapTier, Field, Modal, Note, Stat } from "./ui";
 import { Icon } from "./Icon";
 
 const inr = (n: number | null | undefined) =>
@@ -67,10 +67,14 @@ export function SetupDetail({ setup: s, scanId, onClose }: {
              <div className="muted" style={{ fontSize: 11 }}>quality</div>
            </div>}>
 
-      <div className="muted" style={{ fontSize: 12.5 }}>
-        {s.name} · {s.sector}
-        {s.market_cap_cr ? ` · ${inr(s.market_cap_cr)} Cr` : ""} · {inr2(s.close)}
-        {" · "}turnover ₹{s.turnover_cr} Cr
+      <div style={{ display: "flex", alignItems: "center", gap: 8,
+                    flexWrap: "wrap", fontSize: 12.5 }}>
+        <span className="muted">{s.name} · {s.sector}</span>
+        <CapTier tier={s.cap_tier} mcapCr={s.market_cap_cr} />
+        <span className="muted">
+          {s.market_cap_cr ? `${inr(s.market_cap_cr)} Cr · ` : ""}
+          {inr2(s.close)} · turnover ₹{s.turnover_cr} Cr
+        </span>
       </div>
 
       {s.eliminated_by && <Note tone="fail">Eliminated — {s.eliminated_by}</Note>}
