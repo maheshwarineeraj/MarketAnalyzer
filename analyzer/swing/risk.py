@@ -37,6 +37,11 @@ class Position:
     quantity: int = 0
     sector: str | None = None
     upgrade_trigger: str | None = None
+    # Neither of these affects Layer 5. They are what the exit rules need to
+    # manage the position afterwards: the ATR the stop was set from, and the
+    # journal row to close when a trigger fires.
+    atr_at_entry: float | None = None
+    trade_id: int | None = None
 
     @property
     def risk_amount(self) -> float:
@@ -49,6 +54,7 @@ class Position:
             "entry_price": self.entry_price, "stop_price": self.stop_price,
             "quantity": self.quantity, "sector": self.sector,
             "upgrade_trigger": self.upgrade_trigger,
+            "atr_at_entry": self.atr_at_entry, "trade_id": self.trade_id,
             "risk_amount": round(self.risk_amount, 2),
         }
 
@@ -112,8 +118,18 @@ def portfolio_from_rows(rows: list[dict], sector_map: dict[str, str] | None = No
             quantity=int(r.get("quantity") or 0),
             sector=r.get("sector") or (sector_map or {}).get(sym),
             upgrade_trigger=r.get("upgrade_trigger"),
+            atr_at_entry=_as_float(r.get("atr_at_entry")),
+            trade_id=r.get("id"),
         ))
     return Portfolio(positions=out)
+
+
+def _as_float(value: Any) -> float | None:
+    """A missing or unparseable optional number is absent, not zero."""
+    try:
+        return None if value in (None, "") else float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def load_portfolio(path: Path | str, sector_map: dict[str, str] | None = None) -> Portfolio:
@@ -147,6 +163,7 @@ def load_portfolio(path: Path | str, sector_map: dict[str, str] | None = None) -
                 quantity=int(r.get("quantity") or 0),
                 sector=r.get("sector") or (sector_map or {}).get(sym),
                 upgrade_trigger=r.get("upgrade_trigger"),
+                atr_at_entry=_as_float(r.get("atr_at_entry")),
             )
         except (TypeError, ValueError) as exc:
             problems.append(f"row {i} ({sym}): {exc}")

@@ -74,6 +74,28 @@ export const SETTINGS_HELP: Record<string, string> = {
   "portfolio.earnings_blackout_sessions":
     "Block entry if results are due within this many sessions. Results gap a stock either way and a stop cannot manage that.",
 
+  // --- exits ---
+  "exits.breakeven_at_atr":
+    "Profit, in ATRs, that moves the stop up to your entry price. Past this point the trade can no longer lose money. Lower moves the stop sooner and gets you shaken out more often.",
+  "exits.trail_after_atr":
+    "Profit, in ATRs, at which the stop stops sitting at breakeven and starts following swing lows. The framework says 2.",
+  "exits.trail_below_swing_low_atr":
+    "How far below the swing low the trailing stop sits, in ATRs. The gap is what stops an ordinary retest of the low from closing the trade.",
+  "exits.swing_pivot_bars":
+    "Sessions either side of a low that must be higher for it to count as a swing low. Larger finds fewer, more significant lows and trails further behind the price.",
+  "exits.target_atr":
+    "Profit target in ATRs. Reaching it is the framework's cue to take half off and trail the rest, not to close the position.",
+  "exits.rsi_exit_above":
+    "RSI above this reads as overheated momentum and suggests trimming. Note it is well above the 70 that eliminates a stock at entry — you hold through more than you would buy into.",
+  "exits.results_exit_sessions":
+    "Fire the results trigger this many sessions ahead. The framework says exit before the close the day before, so 1 leaves exactly one session to act in.",
+  "exits.milestone_basis":
+    "What counts as the trade moving in your favour: the session high (literal — it did reach it) or the close (only finished sessions count, so a wick cannot move your stop).",
+  "exits.atr_basis":
+    "Whether milestones are measured in the ATR recorded at entry or today's. Entry keeps 1R fixed, so a milestone crossed today stays crossed; current tracks volatility but can un-cross itself.",
+  "exits.stop_never_loosens":
+    "On (default), the stop only ever ratchets up. Off follows the most recent swing low literally, which can widen your stop mid-trade when a pullback prints a lower low.",
+
   // --- liquidity ---
   "liquidity.min_mcap_cr":
     "Minimum market cap in ₹ crore. Applied before any layer runs, to keep tiny illiquid names out of the scan entirely.",

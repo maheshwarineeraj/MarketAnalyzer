@@ -191,6 +191,65 @@ portfolio:
   earnings_blackout_sessions: 2
 
 # ----------------------------------------------------------------------------
+# STOPS AND EXITS — how an open position is managed after the fill
+#
+# The framework's rules are: stop at 2x ATR immediately, breakeven once the
+# trade is 1x ATR in profit, and after 2x ATR trail 1x ATR below the most
+# recent swing low. Then five exit triggers, each with its own action.
+#
+# Nothing here is stored. The managed stop is recomputed from the bars since
+# entry every time it is asked for, so it cannot drift out of step with the
+# price history the way a saved stop level would.
+# ----------------------------------------------------------------------------
+exits:
+  breakeven_at_atr: 1.0        # profit, in ATRs, that moves the stop to entry
+  trail_after_atr: 2.0         # profit, in ATRs, that starts the swing-low trail
+  trail_below_swing_low_atr: 1.0
+
+  # A swing low is a bar whose low is the lowest of N sessions either side.
+  # Larger N finds fewer, more significant lows and trails further behind.
+  swing_pivot_bars: 2
+
+  target_atr: 3.0              # "take half off, trail the rest"
+  rsi_exit_above: 75           # "consider trimming — momentum overheated"
+  # "Consider exiting before close the day before" the result — so the trigger
+  # has to fire while there is still a session left to act in.
+  results_exit_sessions: 1
+
+  # INTERPRETATION: what counts as the trade "moving in your favour". With
+  # daily bars this is either the session high or the close.
+  #
+  # "high"  — the literal reading. The trade did reach 1x ATR; you could have
+  #           acted on it. Costs you a breakeven stop after a spike that gives
+  #           the move straight back.
+  # "close" — only a finished session counts, so the stop moves on confirmed
+  #           progress and stays put through a wick.
+  milestone_basis: "high"
+
+  # INTERPRETATION: which ATR the milestones are measured in. The document says
+  # "1x ATR" without saying whether that is the ATR the stop was set from or
+  # today's.
+  #
+  # "entry" — the ATR recorded at entry. The stop sits 2x that ATR below entry,
+  #           so 1R is fixed and a milestone crossed today stays crossed.
+  # "current" — today's ATR. Tracks volatility, but the same unchanged price
+  #           can cross a milestone one day and fall back the next, which makes
+  #           a "stop to breakeven" instruction reversible.
+  #
+  # "entry" is the default for that reason. Trades logged by hand carry no ATR
+  # at entry, so those fall back to today's and say so.
+  atr_basis: "entry"
+
+  # INTERPRETATION: the document describes only upward stop movement, never
+  # what happens if the trail computes lower than where the stop already is —
+  # a swing low can print below breakeven in a pullback.
+  #
+  # true  — the stop only ever ratchets up. A trailing stop that can loosen is
+  #         not a stop; it is a hope.
+  # false — take the trail rule literally wherever it lands.
+  stop_never_loosens: true
+
+# ----------------------------------------------------------------------------
 # Liquidity pre-filter — applied before any layer runs, to keep illiquid
 # names out of the scan. Set either value to 0 to disable that check.
 # ----------------------------------------------------------------------------

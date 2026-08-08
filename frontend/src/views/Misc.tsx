@@ -1,99 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  api, ApiError, type AppProfile, type Position, type ScreenDef,
+  api, ApiError, type AppProfile, type ScreenDef,
   type SettingsField, type SettingsPayload,
 } from "../lib/api";
 import {
-  Badge, Button, Card, DataTable, Empty, Field, Modal, Note, Spinner, Stat,
-  type Column,
+  Badge, Button, Card, DataTable, Field, Modal, Note, Spinner,
 } from "../components/ui";
 import { settingHelp } from "../lib/settingsHelp";
-
-const inr = (n: number | null | undefined) =>
-  n == null ? "—" : "₹" + Math.round(n).toLocaleString("en-IN");
-const inr2 = (n: number | null | undefined) =>
-  n == null ? "—" : "₹" + n.toLocaleString("en-IN",
-    { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-/* ========================================================================== */
-
-export function Positions() {
-  const [data, setData] =
-    useState<(Awaited<ReturnType<typeof api.positions>>) | null>(null);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    api.positions().then(setData).catch((e) =>
-      setError(e instanceof ApiError ? e.message : "Could not load positions"));
-  }, []);
-
-  const cols: Column<Position>[] = [
-    { key: "symbol", label: "Symbol", sort: (r) => r.symbol,
-      render: (r) => <b>{r.symbol}</b> },
-    { key: "setup", label: "Setup", sort: (r) => r.setup,
-      render: (r) => <Badge tone={r.setup === "A" ? "a" : "b"}>{r.setup}</Badge> },
-    { key: "entry_date", label: "Entry date", sort: (r) => r.entry_date,
-      render: (r) => r.entry_date },
-    { key: "entry_price", label: "Entry", num: true, sort: (r) => r.entry_price,
-      render: (r) => inr2(r.entry_price) },
-    { key: "stop_price", label: "Stop", num: true, sort: (r) => r.stop_price,
-      render: (r) => inr2(r.stop_price) },
-    { key: "quantity", label: "Qty", num: true, sort: (r) => r.quantity,
-      render: (r) => r.quantity },
-    { key: "risk_amount", label: "At risk", num: true, sort: (r) => r.risk_amount,
-      render: (r) => inr(r.risk_amount) },
-    { key: "sector", label: "Sector", sort: (r) => r.sector,
-      render: (r) => <span className="muted">{r.sector ?? "—"}</span> },
-    { key: "upgrade_trigger", label: "Upgrade trigger",
-      render: (r) => <span className="wrap muted">{r.upgrade_trigger ?? "—"}</span> },
-  ];
-
-  return (
-    <>
-      <div className="topbar">
-        <div>
-          <h1>Positions</h1>
-          <div className="sub">The open book Layers 5A, 5B and 5E enforce against</div>
-        </div>
-      </div>
-      <div className="page">
-        {error && <Note tone="fail">{error}</Note>}
-        {!data ? <Card><Spinner /></Card>
-          : data.positions.length === 0 ? (
-            <Card>
-              <Empty icon="layers" title="No open positions">
-                Source: <b>{data.source}</b>. Log a trade in the Journal and it
-                appears here automatically.
-              </Empty>
-            </Card>
-          ) : (
-            <>
-              <div className="grid" style={{ marginBottom: 16 }}>
-                <Stat label="Open" value={data.count} />
-                <Stat label="Total risk" value={inr(data.total_risk)} />
-              </div>
-              <Card pad={false}>
-                <DataTable rows={data.positions} cols={cols}
-                           rowKey={(r) => r.symbol} />
-              </Card>
-              <Card>
-                <div className="card-h"><h3>Sector concentration</h3>
-                  <span className="sub">Layer 5B caps you at 2 per sector</span></div>
-                <div className="grid">
-                  {Object.entries(data.sector_counts).map(([k, v]) => (
-                    <Stat key={k} label={k} value={`${v} / 2`}
-                          tone={v >= 2 ? "warn" : undefined} />
-                  ))}
-                </div>
-              </Card>
-            </>
-          )}
-      </div>
-    </>
-  );
-}
-
-/* ========================================================================== */
 
 export function Screens({ onChanged }: { onChanged: () => void }) {
   const [screens, setScreens] = useState<ScreenDef[] | null>(null);

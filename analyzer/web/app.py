@@ -31,6 +31,7 @@ from ..core.context import (ProfileContext, build_context, editable_schema,
                             resolve_screen)
 from ..core.universe import INDEX_FILES, Universe
 from ..journal import EXIT_REASONS, Journal, JournalError, Trade, analyse, from_scan
+from ..swing import exits
 from ..swing import report as report_mod
 from ..swing.scanner import Scanner, open_book
 from .deps import (SESSION_COOKIE, base_config, clear_session_cookie,
@@ -493,6 +494,32 @@ def api_positions(ctx: ProfileContext = Depends(current_context)) -> dict:
     d["source"] = ("journal" if (ctx.config.get("journal", {}) or {})
                    .get("use_as_positions") else "positions.json")
     return d
+
+
+@app.get("/api/positions/review")
+def api_positions_review(no_cache: bool = False,
+                         ctx: ProfileContext = Depends(current_context)
+                         ) -> JSONResponse:
+    """The open book measured against the framework's stop and exit rules.
+
+    Prices every held symbol, so it is slower than /api/positions and the UI
+    shows a spinner for it. Layer 5 only needs entry and stop; this needs the
+    bars since entry.
+    """
+    scanner = Scanner(ctx.config)
+    try:
+        regime = scanner.regime(use_cache=not no_cache)
+    except Exception as exc:
+        raise HTTPException(503, f"Could not evaluate the market regime: {exc}")
+
+    book = open_book(ctx.config, Universe(ctx.config).sector_map(), ctx)
+    review = exits.review_book(book, regime, ctx.config, scanner.feed,
+                               use_cache=not no_cache)
+    out = review.to_dict()
+    out["portfolio"] = book.to_dict()
+    out["source"] = ("journal" if (ctx.config.get("journal", {}) or {})
+                     .get("use_as_positions") else "positions.json")
+    return JSONResponse(_jsonable(out))
 
 
 @app.post("/api/scan")

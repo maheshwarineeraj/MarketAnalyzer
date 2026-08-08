@@ -17,7 +17,7 @@ from rich.progress import (BarColumn, Progress, SpinnerColumn, TextColumn,
 from rich.table import Table
 from rich.text import Text
 
-from .swing import ranking
+from .swing import exits, ranking
 from .swing import report as report_mod
 from .core.cli_context import CliContextError, add_identity_args
 from .core.cli_context import resolve as resolve_identity
@@ -25,7 +25,7 @@ from .core.config import load_config
 from .core.context import load_profile_screens, resolve_screen
 from .swing.evaluate import HARD_FAIL, PARTIAL, PASS, SETUP_A
 from .swing.regime import FULL_RISK, HALF_RISK, NO_NEW_LONGS
-from .swing.scanner import ScanResult, Scanner
+from .swing.scanner import ScanResult, Scanner, open_book
 
 console = Console()
 
@@ -296,6 +296,143 @@ def cmd_regime(args) -> int:
     return 0
 
 
+ACTION_STYLE = {exits.ACTION_EXIT: "bold red", exits.ACTION_TRIM: "yellow",
+                exits.ACTION_TIGHTEN: "yellow", exits.ACTION_HOLD: "dim"}
+STAGE_STYLE = {exits.STAGE_INITIAL: "dim", exits.STAGE_BREAKEVEN: "cyan",
+               exits.STAGE_TRAILING: "green"}
+
+
+def _position_detail(r: exits.PositionReview) -> None:
+    st = r.stop
+    head = Text.assemble(
+        (r.symbol, "bold"), "  ",
+        (f"{r.setup}-setup", "bold green" if r.setup == SETUP_A else "bold yellow"),
+        f"  {r.quantity} sh from {r.entry_date}", "\n",
+        (f"₹{r.entry_price:,.2f} → ₹{r.last_close:,.2f}  ", "dim"),
+        (f"{r.open_r:+.2f}R", "green" if r.open_r > 0 else "red"),
+        (f"  (₹{r.open_pnl:,.0f}, {r.open_pnl_pct:+.1f}%)", "dim"),
+    )
+
+    t = Table(show_header=True, header_style="bold dim", box=None, pad_edge=False)
+    t.add_column("", width=3)
+    t.add_column("ID", width=4)
+    t.add_column("Trigger", width=26)
+    t.add_column("Value", width=26)
+    t.add_column("Reading", overflow="fold")
+    for x in r.triggers:
+        mark = "!" if x["fired"] else "·"
+        t.add_row(Text(mark, style="bold red" if x["fired"] else "dim"),
+                  x["id"], x["name"], x["value"], x["detail"])
+
+    body = [head, "", Text.assemble(
+        ("STOP  ", "bold"),
+        (f"₹{st.price:,.2f}  ", "bold"),
+        (st.stage, STAGE_STYLE.get(st.stage, "")),
+        (f"   was ₹{st.initial:,.2f}" if st.moved else "   unmoved"),
+        (f"   peak ₹{st.peak:,.2f} ({st.mfe_atr:.2f}× ATR) on {st.peak_date}", "dim")),
+        Text(st.basis, style="dim"), "", t]
+
+    if r.risk_now:
+        body += ["", Text(f"Still at risk ₹{r.risk_now:,.0f} of the ₹"
+                          f"{r.initial_risk:,.0f} put up at entry", style="dim")]
+    elif r.locked_in:
+        body += ["", Text(f"₹{r.locked_in:,.0f} locked in — the stop is above "
+                          f"entry, so this trade can no longer lose", style="green")]
+    for w in r.warnings:
+        body += [Text(f"⚠ {w}", style="yellow")]
+
+    grid = Table.grid()
+    grid.add_column()
+    for b in body:
+        grid.add_row(b)
+    console.print(Panel(grid, border_style=ACTION_STYLE.get(r.action, "dim")
+                        .split()[-1]))
+
+
+def cmd_positions(args) -> int:
+    """The framework's STOPS AND EXITS section, applied to the open book."""
+    who = resolve_identity(args.config, args.user, args.profile)
+    ctx = who.context
+    cfg = ctx.config
+    scanner = Scanner(cfg)
+
+    regime = scanner.regime(use_cache=not args.no_cache)
+    book = open_book(cfg, scanner.universe.sector_map(), ctx)
+    if not book.positions:
+        console.print("\n[dim]No open positions. Record an entry with:  "
+                      "analyzer journal add SYMBOL --from-scan[/dim]")
+        return 0
+
+    with console.status(f"Pricing {len(book.positions)} open position(s)…"):
+        review = exits.review_book(book, regime, cfg, scanner.feed,
+                                   use_cache=not args.no_cache)
+
+    console.print()
+    console.print(Text.assemble(
+        (regime.label, REGIME_STYLE.get(regime.regime, "white")),
+        f" · {len(review.reviews)} open position(s)"))
+
+    t = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+    for c, j in (("Symbol", "left"), ("Set", "left"), ("Qty", "right"),
+                 ("Entry", "right"), ("Last", "right"), ("P&L", "right"),
+                 ("R", "right"), ("MFE", "right"), ("Stop", "right"),
+                 ("Stage", "left"), ("Do", "left"), ("Why", "left")):
+        t.add_column(c, justify=j, no_wrap=(c != "Why"), overflow="ellipsis")
+
+    for r in review.reviews:
+        st = r.stop
+        t.add_row(
+            Text(r.symbol, style="bold"),
+            Text(r.setup, style="green" if r.setup == SETUP_A else "yellow"),
+            str(r.quantity),
+            f"₹{r.entry_price:,.0f}", f"₹{r.last_close:,.0f}",
+            Text(f"₹{r.open_pnl:,.0f}", style="green" if r.open_pnl > 0 else "red"),
+            Text(f"{r.open_r:+.2f}", style="green" if r.open_r > 0 else "red"),
+            f"{st.mfe_atr:.1f}×",
+            f"₹{st.price:,.0f}",
+            Text(st.stage, style=STAGE_STYLE.get(st.stage, "")),
+            Text(r.action, style=ACTION_STYLE.get(r.action, "")),
+            Text(", ".join(x["name"] for x in r.fired) or "—",
+                 style="red" if r.fired else "dim"),
+        )
+    console.print(t)
+
+    tot = review.totals()
+    console.print(
+        f"\n[dim]Open P&L[/dim] ₹{tot['open_pnl']:,.0f} ({tot['open_r']:+.2f}R)   "
+        f"[dim]at risk[/dim] ₹{tot['risk_at_managed_stops']:,.0f} of the "
+        f"₹{tot['risk_at_entry_stops']:,.0f} put up at entry   "
+        f"[dim]stops moved[/dim] {tot['stops_moved']}/{tot['positions']}"
+        + (f"   [green]locked in ₹{tot['locked_in']:,.0f}[/green]"
+           if tot["locked_in"] else ""))
+
+    for w in review.warnings:
+        console.print(f"[yellow]⚠ {w}[/yellow]")
+
+    if review.needs_action:
+        console.print()
+        for r in review.needs_action:
+            console.print(Text.assemble(
+                (f"{r.symbol}  ", "bold"),
+                (r.action.upper() + "  ", ACTION_STYLE.get(r.action, "")),
+                r.headline))
+
+    if args.detail:
+        console.print()
+        for r in review.reviews:
+            _position_detail(r)
+
+    if args.json:
+        Path(args.json).write_text(json.dumps(review.to_dict(), indent=2,
+                                              default=str))
+        console.print(f"\n[dim]JSON written to {args.json}[/dim]")
+
+    console.print("\n[dim]Stop levels are computed from the framework's rules, "
+                  "not read from your broker. Place and amend the actual orders "
+                  "yourself.[/dim]")
+    return 0
+
+
 def cmd_screens(args) -> int:
     # Built-ins plus anything this profile has defined of its own.
     who = resolve_identity(args.config, args.user, args.profile)
@@ -432,6 +569,14 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("regime", help="Layer 0 only — the morning market check")
     r.add_argument("--no-cache", action="store_true")
     r.set_defaults(func=cmd_regime)
+
+    ps = sub.add_parser("positions",
+                        help="manage the open book — stops, trails and exit triggers")
+    ps.add_argument("--detail", action="store_true",
+                    help="print the full trigger checklist per position")
+    ps.add_argument("--no-cache", action="store_true")
+    ps.add_argument("--json", help="write the raw review to this JSON path")
+    ps.set_defaults(func=cmd_positions)
 
     sc = sub.add_parser("screens", help="list available screens")
     sc.set_defaults(func=cmd_screens)

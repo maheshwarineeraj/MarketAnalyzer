@@ -306,10 +306,12 @@ class Journal:
     def open_positions_as_portfolio(self) -> list[dict[str, Any]]:
         """Open trades in the shape Layer 5 expects, so the journal can drive it."""
         return [{
+            "id": t.id,
             "symbol": t.symbol, "setup": t.setup, "entry_date": t.entry_date,
             "entry_price": t.entry_price, "stop_price": t.stop_price,
             "quantity": t.quantity, "sector": t.sector,
             "upgrade_trigger": t.upgrade_trigger,
+            "atr_at_entry": t.atr_at_entry,
         } for t in self.list(status="open")]
 
 

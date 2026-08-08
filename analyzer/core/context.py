@@ -55,6 +55,16 @@ EDITABLE_PATHS: tuple[tuple[str, ...], ...] = (
     ("portfolio", "max_per_sector"),
     ("portfolio", "atr_stop_multiple"),
     ("portfolio", "earnings_blackout_sessions"),
+    ("exits", "breakeven_at_atr"),
+    ("exits", "trail_after_atr"),
+    ("exits", "trail_below_swing_low_atr"),
+    ("exits", "swing_pivot_bars"),
+    ("exits", "target_atr"),
+    ("exits", "rsi_exit_above"),
+    ("exits", "results_exit_sessions"),
+    ("exits", "milestone_basis"),
+    ("exits", "atr_basis"),
+    ("exits", "stop_never_loosens"),
     ("liquidity", "min_mcap_cr"),
     ("liquidity", "min_turnover_cr"),
     ("ranking", "mode"),
@@ -167,6 +177,10 @@ def editable_schema(base: dict) -> list[dict[str, Any]]:
             field.update(type="enum", options=["points", "composite", "quality", "rs"])
         if path == ("relative_strength", "spike_filter", "action"):
             field.update(type="enum", options=["off", "flag", "eliminate"])
+        if path == ("exits", "milestone_basis"):
+            field.update(type="enum", options=["high", "close"])
+        if path == ("exits", "atr_basis"):
+            field.update(type="enum", options=["entry", "current"])
         groups.setdefault(path[0], []).append(field)
     return [{"group": g, "fields": f} for g, f in groups.items()]
 

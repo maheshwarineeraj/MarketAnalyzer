@@ -113,6 +113,37 @@ def macd(close: pd.Series, fast: int = 12, slow: int = 26,
     return line, sig, hist
 
 
+def swing_low_pivots(low: pd.Series, pivot_bars: int) -> pd.Series:
+    """Bars whose low is the lowest of the `pivot_bars` sessions either side.
+
+    A pivot cannot be known on the day it prints — the bars to its right have
+    to exist before anything confirms it — so the final `pivot_bars` entries
+    are always False. That lag is the reason a trailing stop follows the move
+    rather than tracking it.
+    """
+    window = 2 * pivot_bars + 1
+    local_min = low.rolling(window, center=True, min_periods=window).min()
+    return low.eq(local_min) & local_min.notna()
+
+
+def recent_swing_low(low: pd.Series, pivot_bars: int,
+                     since: Any = None) -> tuple[float, str] | None:
+    """The most recent confirmed swing low, or None if none has formed.
+
+    `since` restricts the answer to pivots printed on or after that date, which
+    is what a trailing stop wants: a low from before the entry describes a move
+    the position was not in.
+    """
+    pivots = swing_low_pivots(low, pivot_bars)
+    stamps = list(pivots.index[pivots.to_numpy()])
+    if since is not None:
+        stamps = [t for t in stamps if _as_date(t) >= since]
+    if not stamps:
+        return None
+    last = stamps[-1]
+    return float(low.loc[last]), _label(last)
+
+
 @dataclass
 class Snapshot:
     """Every indicator the framework needs, evaluated at the latest bar."""
@@ -235,6 +266,16 @@ def _label(idx_value: Any) -> str:
     """Readable label for an index entry, whatever the index type."""
     date = getattr(idx_value, "date", None)
     return str(date()) if callable(date) else str(idx_value)
+
+
+def _as_date(idx_value: Any) -> Any:
+    """Calendar date of an index entry, for comparison against a plain date.
+
+    Bar timestamps carry the exchange timezone; an entry date does not. Reducing
+    both to a date is the only comparison that cannot be thrown by that.
+    """
+    date = getattr(idx_value, "date", None)
+    return date() if callable(date) else idx_value
 
 
 def compute(symbol: str, df: pd.DataFrame, cfg: dict,

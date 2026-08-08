@@ -142,6 +142,40 @@ export interface Position {
   stop_price: number; quantity: number; sector: string | null;
   risk_amount: number; upgrade_trigger: string | null;
 }
+export interface StopState {
+  stage: "initial" | "breakeven" | "trailing";
+  price: number; basis: string; initial: number;
+  breakeven: number | null; trail: number | null;
+  swing_low: number | null; swing_low_date: string | null;
+  peak: number; peak_date: string | null; mfe_atr: number; moved: boolean;
+  hit_date: string | null; hit_price: number | null;
+}
+export interface ExitTrigger {
+  id: string; name: string; fired: boolean; action: string;
+  value: string; detail: string; exit_reason: string | null;
+}
+export interface PositionReview {
+  symbol: string; setup: string; quantity: number; entry_date: string;
+  entry_price: number; recorded_stop: number; stop: StopState;
+  triggers: ExitTrigger[]; fired: ExitTrigger[];
+  last_close: number; as_of: string; action: string; headline: string;
+  atr: number; atr_source: string;
+  open_pnl: number; open_pnl_pct: number; open_r: number;
+  initial_risk: number; risk_now: number; locked_in: number;
+  days_held: number | null; sector: string | null; trade_id: number | null;
+  is_live_bar: boolean; warnings: string[];
+}
+export interface BookReview {
+  regime: Regime | null; as_of: string; source: string;
+  reviews: PositionReview[]; warnings: string[];
+  portfolio: ScanResult["portfolio"];
+  totals: {
+    positions: number; risk_at_entry_stops: number;
+    risk_at_managed_stops: number; risk_released: number; locked_in: number;
+    open_pnl: number; open_r: number; stops_moved: number;
+    actions: Record<string, number>;
+  };
+}
 export interface Trade {
   id: number; symbol: string; name: string | null; sector: string | null;
   setup: string; entry_date: string; entry_price: number; stop_price: number;
@@ -234,6 +268,8 @@ export const api = {
 
   regime: () => get<Regime>("/api/regime"),
   positions: () => get<ScanResult["portfolio"] & { source: string }>("/api/positions"),
+  positionsReview: (noCache = false) =>
+    get<BookReview>(`/api/positions/review${noCache ? "?no_cache=true" : ""}`),
 
   startScan: (screen: string, noCache: boolean) =>
     post<{ scan_id: string }>("/api/scan", { screen, no_cache: noCache }),

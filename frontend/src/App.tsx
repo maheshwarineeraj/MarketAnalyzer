@@ -8,7 +8,8 @@ import { Badge, Button, Spinner, TooltipHost } from "./components/ui";
 import { Auth } from "./views/Auth";
 import { Scanner } from "./views/Scanner";
 import { Journal } from "./views/Journal";
-import { Positions, Screens, Settings } from "./views/Misc";
+import { Screens, Settings } from "./views/Misc";
+import { Positions } from "./views/Positions";
 import { Learn } from "./views/Learn";
 
 type Theme = "light" | "dark";

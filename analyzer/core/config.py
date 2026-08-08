@@ -47,7 +47,8 @@ def load_config(path: Path | str | None = None) -> dict[str, Any]:
 def _validate(cfg: dict) -> None:
     """Fail loudly on config mistakes that would silently skew every scan."""
     required = ["account", "regime", "relative_strength", "structure",
-                "momentum", "volume", "portfolio", "liquidity", "scoring", "data"]
+                "momentum", "volume", "portfolio", "exits", "liquidity",
+                "scoring", "data"]
     missing = [k for k in required if k not in cfg]
     if missing:
         raise ValueError(f"config.yaml is missing required sections: {missing}")
@@ -75,6 +76,19 @@ def _validate(cfg: dict) -> None:
         raise ValueError("momentum RSI thresholds must be non-decreasing")
     if m["adx_trend_exists"] > m["adx_strong"]:
         raise ValueError("momentum.adx_trend_exists must be <= adx_strong")
+
+    x = cfg["exits"]
+    if x["breakeven_at_atr"] > x["trail_after_atr"]:
+        raise ValueError(
+            "exits.breakeven_at_atr must be <= exits.trail_after_atr — the stop "
+            "reaches breakeven before it starts trailing"
+        )
+    if int(x["swing_pivot_bars"]) < 1:
+        raise ValueError("exits.swing_pivot_bars must be at least 1")
+    if x.get("atr_basis") not in ("entry", "current"):
+        raise ValueError("exits.atr_basis must be 'entry' or 'current'")
+    if x.get("milestone_basis") not in ("high", "close"):
+        raise ValueError("exits.milestone_basis must be 'high' or 'close'")
 
     if cfg["liquidity"].get("on_unknown_mcap") not in ("pass", "fail", "flag"):
         raise ValueError("liquidity.on_unknown_mcap must be one of: pass, fail, flag")

@@ -113,6 +113,7 @@ Other commands:
 | --- | --- |
 | `analyzer regime` | Layer 0 only — the morning market check, in about a second |
 | `analyzer scan --detail` | Full layer-by-layer reasoning printed per stock |
+| `analyzer positions` | Where every stop should be today, and which exit triggers have fired |
 | `analyzer screens` | List available screens |
 | `analyzer journal add SYM --from-scan` | Record an entry, capturing all 23 fields |
 | `analyzer journal close ID --price X` | Record an exit |
@@ -259,10 +260,47 @@ Sector is filled in automatically. With this in place the scanner enforces
 5A (position count vs the regime cap), 5B (max 2 per sector), and 5E (total open
 risk), and marks a setup **blocked** rather than tradeable when one fails.
 
+## Stops and exits
+
+Layers 0–5 decide what to buy. The framework's STOPS AND EXITS section covers
+everything after the fill, and `analyzer positions` — or the Positions view —
+applies it to the open book:
+
+```
+Symbol      Set  Qty   Entry    Last  P&L      R   MFE    Stop  Stage      Do
+AUROPHARMA  A      1  ₹1,589  ₹1,658  ₹69  +0.88  1.8×  ₹1,589  breakeven  hold
+```
+
+**The stop ladder.** Three rungs, each with the rule that produced it:
+
+| Rung | When | Level |
+| --- | --- | --- |
+| Initial | on the fill | entry − 2× ATR |
+| Breakeven | 1× ATR of profit | the entry price |
+| Trailing | 2× ATR of profit | 1× ATR below the most recent swing low |
+
+**The five triggers**, each reported whether or not it fired — a checklist that
+lists only what fired cannot tell you what was checked. 3× ATR target (take
+half off), RSI above 75 (trim), results while you hold (exit before the prior
+close), 20 EMA crossing below the 50 SMA (exit in full), and the regime turning
+to No New Longs (tighten everything, add nothing). Each carries the matching
+`exit_reason`, so closing from the review feeds the journal's exit analysis
+with the trigger that actually fired.
+
+**Nothing is stored.** Every level is replayed from the bars since entry each
+time it is asked for. A saved stop would be a second copy of something the
+price history already determines, and the two would disagree the first time an
+entry price or date was corrected. Replaying also puts the ratchet on the path
+the trade actually took, and dates a stop-out to the session whose low reached
+it rather than to the day someone happened to look.
+
+Open risk is then reported twice: at the entry stops, and at the managed ones.
+The difference is the part of the Layer 5E budget the trades have handed back.
+
 ## How it reads the framework
 
 Every threshold lives in `config.yaml` — nothing that affects a pass/fail
-decision is hard-coded. Three places needed a judgement call, and each is
+decision is hard-coded. Ten places needed a judgement call, and each is
 configurable rather than silently decided:
 
 **1. Nifty above a flat or falling 50 DMA with calm VIX.** The regime table
@@ -303,18 +341,45 @@ isolation, so it is settled after all three run. "Strong" is read as both at a
 full pass. On a live Nifty 500 scan, of 53 stocks in the band, 47 had ADX
 failing anyway — the strict-versus-loose reading separates only 3 names.
 
-**4. Holding a name already.** The framework never says what to do when a
+**6. Holding a name already.** The framework never says what to do when a
 setup you already own qualifies again. Treating it as a hard block is the
 obvious reading and the wrong one: the risk budget is per *name*, so a partial
 position leaves headroom. Layer 5F now reports how much of that name's budget
 is committed and how many more shares fit inside the same allocation. It only
 blocks once the budget is spent.
 
-**5. Entry as a zone, not a price.** A single entry price is just the last
+**7. Entry as a zone, not a price.** A single entry price is just the last
 close — a snapshot, not a rule. Check 2B already defines a band above the 20
 EMA, so that band *is* the tradeable range: from the 20 EMA up to 6% for an
 A-setup, 8% for a B. Where you buy inside it sets your reward:risk, which the
 exit ladder then makes explicit.
+
+**8. What counts as "moving in your favour".** The stop moves to breakeven once
+the trade is 1× ATR up, but with daily bars that is either the session high or
+the close. Default `exits.milestone_basis: high` — the literal reading, since
+the trade did reach it and you could have acted. `close` only counts finished
+sessions, so the stop stays put through a wick.
+
+The entry bar is excluded from this either way, and that is not a preference.
+A scan is end-of-day, so most of the entry day's range printed *before* the
+fill; counting it moved a live position to a breakeven stop on day one and then
+reported a stop-out on the next day's wick, while the stock closed 4% up. The
+same bar is already exempt from the stop-hit test for the same reason — a fill
+price says nothing about where in that day's range you got in.
+
+**9. Which ATR the milestones are measured in.** The document says "1× ATR"
+without saying whether that is the ATR the stop was set from or today's.
+Default `exits.atr_basis: entry`: the stop sits 2× that ATR below entry, so 1R
+is fixed and a milestone crossed today stays crossed. Measuring in a moving ATR
+lets the same unchanged price cross a milestone one day and fall back the next,
+which makes "shift the stop to breakeven" a reversible instruction. Trades
+logged by hand carry no ATR at entry, so those fall back to today's and say so.
+
+**10. A trail that would loosen the stop.** The trail follows the *most recent*
+swing low, and in a pullback that can print below where the stop already sits.
+The document only ever describes the stop moving up. Default
+`exits.stop_never_loosens: true` — the stop is the running maximum of the rule.
+A trailing stop that can widen is not a stop.
 
 ### Extensions beyond the document
 
@@ -451,6 +516,7 @@ analyzer/
     evaluate.py        Layers 1-4 + the quality score
     ranking.py         which setups get the slots
     risk.py            Layer 5
+    exits.py           stops, trails and the five exit triggers
     scanner.py         orchestration
     report.py          self-contained HTML
   journal/             trade log — not swing-specific
@@ -490,7 +556,8 @@ record them and be measured by the same R-multiple analytics.
 
 ## Scope
 
-Screening, ranking, sizing and journalling. It does not place orders. Open positions are tracked for the Layer 5 caps but not managed: the
-framework's STOPS AND EXITS section — trailing to breakeven at 1× ATR, trailing
-below the swing low after 2× ATR, and the five exit triggers — is not
-implemented. Exit reasons are recorded when you close a trade by hand.
+Screening, ranking, sizing, position management and journalling. It does not
+place orders, and it does not watch the market: stop levels and exit triggers
+are computed when you ask for them, from end-of-day bars. Where the stop should
+be is the tool's answer; putting that order in with your broker, and amending it
+as the trail moves, is yours.
