@@ -210,6 +210,85 @@ export interface Analysis {
   by_exit_reason?: Record<string, Stats>;
   holding_days?: { median: number; avg: number; min: number; max: number };
 }
+
+/* ---------------- scan history ---------------- */
+
+export interface ArchivedScan {
+  id: number; scan_id: string; screen: string; screen_label: string;
+  scan_date: string; finished_at: string | null; duration_s: number | null;
+  ranking_mode: string | null; scanned: number;
+  a_count: number; b_count: number; setups: number;
+  eliminated_count: number; skipped_count: number;
+  regime_state: string | null; regime: Record<string, unknown>;
+  warnings: string[]; has_result: boolean;
+}
+export interface Mark {
+  mark_date: string; close: number; ret_pct: number;
+  mfe_pct: number | null; mae_pct: number | null;
+  r_multiple: number | null; stopped: boolean | null;
+}
+export interface ArchivedSetup {
+  id: number; scan_date: string; screen: string; symbol: string;
+  name: string | null; sector: string | null; setup: string;
+  provisional_a: boolean; tradeable: boolean;
+  quality_score: number | null; rs: number | null;
+  soft_conditions: number | null; cap_tier: string | null;
+  market_cap_cr: number | null; rank: number | null;
+  ranks: Record<string, number>; regime_state: string | null;
+  reference_price: number; stop: number | null; marked_to: string | null;
+  marks: Record<string, Mark>;
+}
+export interface DiffEntry {
+  symbol: string; name: string | null; sector: string | null; setup: string;
+  rank: number | null; quality_score: number | null; rs: number | null;
+  tradeable: boolean; reference_price: number;
+  was?: { setup: string; rank: number | null; quality_score: number | null;
+          reference_price: number };
+  upgraded?: boolean; downgraded?: boolean;
+  rank_change?: number | null; price_change_pct?: number;
+}
+export interface ScanDiff {
+  current: ArchivedScan; previous: ArchivedScan | null;
+  new: DiffEntry[]; dropped: DiffEntry[]; held: DiffEntry[];
+  upgraded: DiffEntry[]; downgraded: DiffEntry[];
+}
+export interface Streak extends DiffEntry {
+  streak: number; appearances: number; of_scans: number;
+  first_seen: string; grades: string;
+}
+export interface RegimePoint {
+  date: string; regime: string | null; label: string | null;
+  vix: number | null; nifty_close: number | null;
+  a_count: number; b_count: number; scanned: number;
+}
+export interface ShadowStats {
+  n: number; win_rate?: number; avg_ret_pct?: number; median_ret_pct?: number;
+  best_ret_pct?: number; worst_ret_pct?: number; avg_r?: number;
+  total_r?: number; profit_factor?: number | null; stopped_pct?: number;
+  avg_mfe_pct?: number; avg_mae_pct?: number;
+}
+export interface ShadowLeader extends ArchivedSetup, Mark {}
+export interface ShadowAnalysis {
+  horizon: number; horizons: number[]; n: number;
+  ready: boolean; reliable: boolean; min_sample: number; notes: string[];
+  overall: ShadowStats;
+  coverage?: { scans: number; from: string; to: string; symbols: number };
+  by_setup?: Record<string, ShadowStats>;
+  by_rank?: Record<string, Record<string, ShadowStats>>;
+  by_score_band?: Record<string, ShadowStats>;
+  by_rs_band?: Record<string, ShadowStats>;
+  by_regime?: Record<string, ShadowStats>;
+  by_cap_tier?: Record<string, ShadowStats>;
+  by_soft_conditions?: Record<string, ShadowStats>;
+  by_tradeable?: { tradeable: ShadowStats; blocked: ShadowStats;
+                   edge_ret_pct: number | null; reliable: boolean };
+  ranking_verdict?: { leader: string | null; summary: string;
+                      modes?: { mode: string; top_10_ret: number;
+                                beyond_30_ret: number; spread: number;
+                                n: number; reliable: boolean }[] };
+  best?: ShadowLeader[]; worst?: ShadowLeader[];
+}
+
 export interface ScreenDef {
   name: string; label: string; description: string; source: string;
   index: string | null; symbols: string[];
@@ -287,4 +366,27 @@ export const api = {
     post<Trade>(`/api/journal/trades/${id}/close`, b),
   deleteTrade: (id: number) => del<{ deleted: number }>(`/api/journal/trades/${id}`),
   journalStats: () => get<Analysis>("/api/journal/stats"),
+
+  historyScans: (screen?: string, limit = 60) =>
+    get<{ scans: ArchivedScan[];
+          counts: { scans: number; setups: number; marks: number; pending: number };
+          settings: { horizons: number[]; keep_full_results: number } }>(
+      `/api/history/scans?limit=${limit}${screen ? `&screen=${screen}` : ""}`),
+  historyScan: (id: number) =>
+    get<{ scan: ArchivedScan; setups: ArchivedSetup[] }>(
+      `/api/history/scans/${id}`),
+  historyDiff: (current?: number, screen?: string) =>
+    get<ScanDiff>(`/api/history/diff?${current ? `current=${current}` : ""}${
+      screen ? `&screen=${screen}` : ""}`),
+  historyStreaks: (screen?: string, lookback = 20) =>
+    get<Streak[]>(`/api/history/streaks?lookback=${lookback}${
+      screen ? `&screen=${screen}` : ""}`),
+  historyRegime: (limit = 120) =>
+    get<RegimePoint[]>(`/api/history/regime?limit=${limit}`),
+  historyPerformance: (horizon = 20, screen?: string) =>
+    get<ShadowAnalysis>(`/api/history/performance?horizon=${horizon}${
+      screen ? `&screen=${screen}` : ""}`),
+  historySymbol: (symbol: string) =>
+    get<{ symbol: string; setups: ArchivedSetup[] }>(
+      `/api/history/symbol/${encodeURIComponent(symbol)}`),
 };

@@ -16,6 +16,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# The macOS menu bar app. Not a hard dependency: the CLI and the dashboard run
+# on any platform, and pyobjc has no business being installed on a server.
+desktop = [
+    "rumps>=0.4; sys_platform == 'darwin'",
+]
 dev = [
     "pytest>=8.0",
     # Used only to cross-check the hand-written indicators in tests.

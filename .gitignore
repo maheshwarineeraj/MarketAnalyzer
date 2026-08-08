@@ -231,6 +231,8 @@ data/
 journal.db
 journal.db-*
 journal.db.migrated
+scans.db
+scans.db-*
 positions.json
 *.db-wal
 *.db-shm

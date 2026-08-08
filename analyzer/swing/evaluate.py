@@ -51,6 +51,13 @@ class Check:
     # that passes comfortably, and the framework's tables hide that.
     margin: float | None = None
     margin_note: str | None = None
+    # The mirror of `margin`: how far a failing check sits *below* the
+    # threshold it needed, in the check's own units, and that distance
+    # expressed in units of one ordinary session's move for this check.
+    # The ratio is the only figure comparable across checks — 0.8 points of
+    # RS and 1.5 points of ADX are not the same distance in any other sense.
+    shortfall: float | None = None
+    shortfall_ratio: float | None = None
 
     @property
     def ok(self) -> bool:
@@ -78,6 +85,9 @@ class Check:
             "max_score": self.max_score, "upgrade": self.upgrade,
             "margin": None if self.margin is None else round(self.margin, 3),
             "margin_note": self.margin_note, "fragile": self.fragile,
+            "shortfall": None if self.shortfall is None else round(self.shortfall, 3),
+            "shortfall_ratio": (None if self.shortfall_ratio is None
+                                else round(self.shortfall_ratio, 3)),
         }
 
 
@@ -104,6 +114,12 @@ class Evaluation:
     soft_conditions: int = 0
     market_cap_cr: float | None = None
     cap_tier: str = "unknown"
+
+    # Everything standing between this stock and a B-setup, by check name.
+    blocked_by: list[str] = field(default_factory=list)
+    # Populated only when exactly one of those blockers is the difference —
+    # see `_near_miss`. Empty on anything that is further away than that.
+    near_miss: dict[str, Any] = field(default_factory=dict)
 
     # Filled in by Layer 5.
     risk: dict[str, Any] = field(default_factory=dict)
@@ -153,6 +169,8 @@ class Evaluation:
             "tier_note": self.tier_note,
             "rs": None if self.rs is None else round(self.rs, 2),
             "eliminated_by": self.eliminated_by,
+            "blocked_by": self.blocked_by,
+            "near_miss": self.near_miss,
             "upgrade_triggers": self.upgrade_triggers,
             "warnings": self.warnings,
             "market_cap_cr": None if self.market_cap_cr is None else round(self.market_cap_cr),
@@ -184,8 +202,10 @@ class Evaluation:
 # ---------------------------------------------------------------------------
 
 # How close to a threshold counts as "one session could flip this", in each
-# check's own units.
-FRAGILE_TOL = {"rsi": 2.0, "adx": 2.0, "band": 0.5, "rs": 2.0}
+# check's own units. Also the denominator that makes shortfalls on different
+# checks comparable — see `Check.shortfall_ratio`.
+FRAGILE_TOL = {"rsi": 2.0, "adx": 2.0, "band": 0.5, "rs": 2.0,
+               "dma": 2.0, "vol": 0.15}
 
 
 def _mark_fragile(check: Check, margin: float, tol: float, note: str) -> Check:
@@ -199,6 +219,24 @@ def _mark_fragile(check: Check, margin: float, tol: float, note: str) -> Check:
         check.margin = float(margin)
         check.margin_note = note
         check.detail += f" — but only by {margin:.2f}; {note}"
+    return check
+
+
+def _mark_shortfall(check: Check, shortfall: float, tol: float) -> Check:
+    """Record how far a failing check sits below what it needed.
+
+    The mirror of `_mark_fragile`, and the reason the eliminated list can be
+    ordered at all. Every check is pass/fail on its own, so a stock that
+    missed by 0.3 points and one that missed by 30 are both simply "failed" —
+    yet the first is a watchlist entry and the second is not.
+
+    Unlike a margin, this is always recorded however large it is; the caller
+    decides what counts as close. It is not set at all where the units are not
+    comparable between stocks — see `_layer3c_macd`.
+    """
+    if shortfall >= 0:
+        check.shortfall = float(shortfall)
+        check.shortfall_ratio = float(shortfall / tol) if tol else None
     return check
 
 def _layer1_rs(snap: Snapshot, nifty_ret: float, cfg: dict, w: float) -> tuple[Check, float]:
@@ -223,11 +261,12 @@ def _layer1_rs(snap: Snapshot, nifty_ret: float, cfg: dict, w: float) -> tuple[C
         return _mark_fragile(c, rs - min_rs, FRAGILE_TOL["rs"],
                              "a flat week would put it behind the index"), rs
 
-    return Check("1", "1", f"Relative strength ({months}M vs Nifty)", HARD_FAIL,
-                 f"{rs:+.2f}%", detail + " — not outperforming the index",
-                 0.0, w,
-                 f"Stock must outperform Nifty over {look} sessions "
-                 f"(currently {rs:+.2f}%)"), rs
+    c = Check("1", "1", f"Relative strength ({months}M vs Nifty)", HARD_FAIL,
+              f"{rs:+.2f}%", detail + " — not outperforming the index",
+              0.0, w,
+              f"Stock must outperform Nifty over {look} sessions "
+              f"(currently {rs:+.2f}%)")
+    return _mark_shortfall(c, min_rs - rs, FRAGILE_TOL["rs"]), rs
 
 
 def _layer1_quality(snap: Snapshot, nifty_ret: float, cfg: dict) -> Check | None:
@@ -299,10 +338,11 @@ def _layer2a_200dma(snap: Snapshot) -> Check:
         return Check("2A", "2", "Price above 200 DMA", PASS,
                      f"₹{snap.close:,.2f} vs ₹{snap.sma200:,.2f}",
                      f"{gap:+.1f}% above the 200 DMA — long-term uptrend intact", 0.0, 0.0)
-    return Check("2A", "2", "Price above 200 DMA", HARD_FAIL,
-                 f"₹{snap.close:,.2f} vs ₹{snap.sma200:,.2f}",
-                 f"{gap:+.1f}% — below the 200 DMA, fighting the dominant trend", 0.0, 0.0,
-                 f"Price must reclaim the 200 DMA at ₹{snap.sma200:,.2f}")
+    c = Check("2A", "2", "Price above 200 DMA", HARD_FAIL,
+              f"₹{snap.close:,.2f} vs ₹{snap.sma200:,.2f}",
+              f"{gap:+.1f}% — below the 200 DMA, fighting the dominant trend", 0.0, 0.0,
+              f"Price must reclaim the 200 DMA at ₹{snap.sma200:,.2f}")
+    return _mark_shortfall(c, -gap, FRAGILE_TOL["dma"])
 
 
 def _layer2b_band(snap: Snapshot, cfg: dict, w: float) -> Check:
@@ -315,13 +355,18 @@ def _layer2b_band(snap: Snapshot, cfg: dict, w: float) -> Check:
     up = f"Wait for a pullback to within {ok_max:.0f}% of the 20 EMA (₹{snap.ema20 * (1 + ok_max / 100):,.2f})"
 
     if band > border:
-        return Check("2B", "2", name, HARD_FAIL, val,
-                     f"{band:.1f}% above the 20 EMA — extended, this is chasing", 0.0, w, up)
+        c = Check("2B", "2", name, HARD_FAIL, val,
+                  f"{band:.1f}% above the 20 EMA — extended, this is chasing", 0.0, w, up)
+        # Measured to the acceptable ceiling, not the borderline one: clearing
+        # `border` only reaches PARTIAL, and the near-miss list is about
+        # reaching a setup, not about reaching the next state along.
+        return _mark_shortfall(c, band - ok_max, FRAGILE_TOL["band"])
     if band < floor:
-        return Check("2B", "2", name, HARD_FAIL, val,
-                     f"{band:.1f}% below the 20 EMA — the pullback has gone too deep, "
-                     f"the short-term trend anchor is lost", 0.0, w,
-                     f"Price must recover to the 20 EMA at ₹{snap.ema20:,.2f}")
+        c = Check("2B", "2", name, HARD_FAIL, val,
+                  f"{band:.1f}% below the 20 EMA — the pullback has gone too deep, "
+                  f"the short-term trend anchor is lost", 0.0, w,
+                  f"Price must recover to the 20 EMA at ₹{snap.ema20:,.2f}")
+        return _mark_shortfall(c, floor - band, FRAGILE_TOL["band"])
     if band < 0:
         # Not covered by the framework's table; see config.structure.band_min.
         return Check("2B", "2", name, PARTIAL, val,
@@ -371,13 +416,15 @@ def _layer3a_rsi(snap: Snapshot, cfg: dict, w: float) -> Check:
     name = f"RSI({m['rsi_period']})"
 
     if r > border:
-        return Check("3A", "3", name, HARD_FAIL, val,
-                     f"RSI {r:.1f} is above {border:.0f} — overbought and extended", 0.0, w,
-                     f"RSI must cool below {healthy:.0f}")
+        c = Check("3A", "3", name, HARD_FAIL, val,
+                  f"RSI {r:.1f} is above {border:.0f} — overbought and extended", 0.0, w,
+                  f"RSI must cool below {healthy:.0f}")
+        return _mark_shortfall(c, r - healthy, FRAGILE_TOL["rsi"])
     if r < weak:
-        return Check("3A", "3", name, FAIL, val,
-                     f"RSI {r:.1f} is below {weak:.0f} — no momentum", 0.0, w,
-                     f"RSI must recover above {recov:.0f}")
+        c = Check("3A", "3", name, FAIL, val,
+                  f"RSI {r:.1f} is below {weak:.0f} — no momentum", 0.0, w,
+                  f"RSI must recover above {recov:.0f}")
+        return _mark_shortfall(c, recov - r, FRAGILE_TOL["rsi"])
     if r < recov:
         return Check("3A", "3", name, PARTIAL, val,
                      f"RSI {r:.1f} is recovering ({weak:.0f}-{recov:.0f}) — only counts if "
@@ -403,10 +450,11 @@ def _layer3a_rsi(snap: Snapshot, cfg: dict, w: float) -> Check:
                      f"RSI {r:.1f} is in the {healthy:.0f}-{border:.0f} band but coming down "
                      f"from {snap.rsi_prev:.1f} {look} sessions ago — B-setup only",
                      0.40 * w, w, f"RSI must pull back below {healthy:.0f}")
-    return Check("3A", "3", name, FAIL, val,
-                 f"RSI {r:.1f} is in the {healthy:.0f}-{border:.0f} band and still rising "
-                 f"(was {snap.rsi_prev:.1f}) — extended", 0.0, w,
-                 f"RSI must pull back below {healthy:.0f}")
+    c = Check("3A", "3", name, FAIL, val,
+              f"RSI {r:.1f} is in the {healthy:.0f}-{border:.0f} band and still rising "
+              f"(was {snap.rsi_prev:.1f}) — extended", 0.0, w,
+              f"RSI must pull back below {healthy:.0f}")
+    return _mark_shortfall(c, r - healthy, FRAGILE_TOL["rsi"])
 
 
 def _layer3b_adx(snap: Snapshot, cfg: dict, w: float) -> Check:
@@ -417,15 +465,17 @@ def _layer3b_adx(snap: Snapshot, cfg: dict, w: float) -> Check:
     name = f"ADX({m['adx_period']}) + DI"
 
     if p <= n:
-        return Check("3B", "3", name, FAIL, val,
-                     f"-DI ({n:.1f}) is above +DI ({p:.1f}) — selling pressure still "
-                     f"exceeds buying, direction not confirmed", 0.0, w,
-                     f"+DI must cross above -DI (needs {n - p:.1f} points)")
+        c = Check("3B", "3", name, FAIL, val,
+                  f"-DI ({n:.1f}) is above +DI ({p:.1f}) — selling pressure still "
+                  f"exceeds buying, direction not confirmed", 0.0, w,
+                  f"+DI must cross above -DI (needs {n - p:.1f} points)")
+        return _mark_shortfall(c, n - p, FRAGILE_TOL["adx"])
     if a < exists:
-        return Check("3B", "3", name, FAIL, val,
-                     f"ADX {a:.1f} is below {exists:.0f} — no trend, just noise "
-                     f"(+DI does lead -DI)", 0.0, w,
-                     f"ADX must rise above {exists:.0f}")
+        c = Check("3B", "3", name, FAIL, val,
+                  f"ADX {a:.1f} is below {exists:.0f} — no trend, just noise "
+                  f"(+DI does lead -DI)", 0.0, w,
+                  f"ADX must rise above {exists:.0f}")
+        return _mark_shortfall(c, exists - a, FRAGILE_TOL["adx"])
     # Trend strength is only half the story — a high ADX that is rolling over
     # is a trend running out, which the framework's level test cannot see.
     if snap.adx_rising:
@@ -459,6 +509,9 @@ def _layer3c_macd(snap: Snapshot, cfg: dict, w: float) -> Check:
     name = f"MACD({m['macd_fast']},{m['macd_slow']},{m['macd_signal']})"
 
     if line < 0 and hist < 0:
+        # No shortfall: the histogram is in price units, so the distance to
+        # zero is proportional to the share price and cannot be compared
+        # between stocks the way an RSI or ADX gap can.
         return Check("3C", "3", name, HARD_FAIL, val,
                      "MACD line and histogram are both negative — momentum is falling",
                      0.0, w, "Histogram must turn positive")
@@ -499,10 +552,11 @@ def _volume(snap: Snapshot, cfg: dict, w: float) -> Check:
         return Check("VOL", "4", name, PASS, val,
                      f"Today's volume is {ratio:.2f}x the {period}-session average — "
                      f"demand is showing up", min(ratio / 1.5, 1.0) * w, w)
-    return Check("VOL", "4", name, FAIL, val,
-                 f"Today's volume is {ratio:.2f}x the {period}-session average — "
-                 f"below average, no confirmation", 0.0, w,
-                 f"Needs a close with volume above the {period}-session average")
+    c = Check("VOL", "4", name, FAIL, val,
+              f"Today's volume is {ratio:.2f}x the {period}-session average — "
+              f"below average, no confirmation", 0.0, w,
+              f"Needs a close with volume above the {period}-session average")
+    return _mark_shortfall(c, 1.0 - ratio, FRAGILE_TOL["vol"])
 
 
 # ---------------------------------------------------------------------------
@@ -551,6 +605,7 @@ def evaluate(snap: Snapshot, nifty_ret: float, cfg: dict,
         )
 
     _classify(ev, cfg)
+    _near_miss(ev, cfg)
     ev.quality_score = round(sum(c.score for c in ev.checks), 2)
     return ev
 
@@ -584,6 +639,91 @@ def _resolve_conditional_rsi(ev: Evaluation, cfg: dict) -> None:
                 f"if the other signals are strong — but "
                 f"{' and '.join(weak)} {'is' if len(weak) == 1 else 'are'} "
                 f"not a full pass")
+
+
+def _soft_checks(ev: Evaluation, exempt: Check | None = None) -> list[Check]:
+    """Checks short of a full pass, ignoring an unconfirmable volume reading.
+
+    Mid-session the volume check cannot be confirmed, which is a fact about
+    the clock rather than the setup, so it never counts toward the distance
+    from an A.
+    """
+    return [c for c in ev.checks
+            if c.state != PASS and c is not exempt
+            and not (c.id == "VOL" and ev.snapshot.is_live_bar)]
+
+
+def _b_blockers(ev: Evaluation, cfg: dict,
+                exempt: Check | None = None) -> list[Check]:
+    """Which checks stand between this stock and a B-setup.
+
+    `exempt` is treated as though it passed. That is what makes "one check
+    away" answerable without duplicating the classification rules: run it once
+    with nothing exempt to get the blockers, then once per blocker to find
+    whether that one alone was the difference.
+    """
+    limit = int(cfg.get("classification", {}).get("max_soft_conditions_for_B", 0) or 0)
+    out: list[Check] = [c for c in ev.checks
+                        if c.state == HARD_FAIL and c is not exempt]
+
+    l3 = [c for c in ev.checks if c.layer == "3"]
+    if sum(1 for c in l3 if c.ok or c is exempt) <= 1:
+        out.extend(c for c in l3 if not c.ok and c is not exempt)
+
+    soft = _soft_checks(ev, exempt)
+    if limit and len(soft) > limit:
+        out.extend(soft)
+
+    seen: dict[int, Check] = {}
+    for c in out:
+        seen.setdefault(id(c), c)
+    return list(seen.values())
+
+
+def _near_miss(ev: Evaluation, cfg: dict) -> None:
+    """How close an eliminated stock came, and what would have to change.
+
+    The funnel's output is pass/fail, so a stock that missed on relative
+    strength by 0.3 points and one that missed by 30 are recorded identically
+    — yet the first belongs on a watchlist and the second does not. Six
+    hundred names in and a handful out, the ones that only just missed are the
+    most useful thing in the discarded pile, and they are invisible without
+    this.
+
+    "One check away" is deliberately literal: exactly one failing check, which
+    on its own would have been enough for a B-setup. It is not a softer grade
+    and does not relax anything — `setup` stays ELIMINATED and Layer 5 never
+    sees these.
+    """
+    if ev.setup != ELIMINATED:
+        return
+    blockers = _b_blockers(ev, cfg)
+    ev.blocked_by = [c.name for c in blockers]
+
+    unlocking = [c for c in blockers if not _b_blockers(ev, cfg, exempt=c)]
+    if len(blockers) < 1 or not unlocking:
+        return
+
+    # Where several single checks would each do it, the nearest one is the one
+    # worth watching. Checks whose distance is not comparable between stocks
+    # sort last rather than being dropped — see `_mark_shortfall`.
+    def distance(c: Check) -> tuple[int, float]:
+        return (1, 0.0) if c.shortfall_ratio is None else (0, c.shortfall_ratio)
+
+    c = min(unlocking, key=distance)
+    ev.near_miss = {
+        "check": c.id,
+        "layer": c.layer,
+        "name": c.name,
+        "value": c.value,
+        "needs": c.upgrade,
+        "shortfall": None if c.shortfall is None else round(c.shortfall, 3),
+        # In units of one ordinary session's move for this check, which is the
+        # only figure that means the same thing across checks.
+        "distance": (None if c.shortfall_ratio is None
+                     else round(c.shortfall_ratio, 3)),
+        "alternatives": [x.name for x in unlocking if x is not c],
+    }
 
 
 def _classify(ev: Evaluation, cfg: dict) -> None:
@@ -644,18 +784,13 @@ def _classify(ev: Evaluation, cfg: dict) -> None:
 
     # Distance from an A-setup. An unconfirmed volume check on a live bar is a
     # data artifact, not a flaw in the setup, so it does not count.
-    ev.soft_conditions = sum(
-        1 for c in ev.checks
-        if c.state != PASS
-        and not (c.id == "VOL" and ev.snapshot.is_live_bar)
-    )
+    soft = _soft_checks(ev)
+    ev.soft_conditions = len(soft)
 
     limit = int(cfg.get("classification", {}).get("max_soft_conditions_for_B", 0) or 0)
     if limit and ev.soft_conditions > limit:
         ev.setup = ELIMINATED
-        weak = ", ".join(c.name for c in ev.checks
-                         if c.state != PASS
-                         and not (c.id == "VOL" and ev.snapshot.is_live_bar))
+        weak = ", ".join(c.name for c in soft)
         ev.eliminated_by = (
             f"Layer 4 — {ev.soft_conditions} conditions short of a full pass "
             f"({weak}); config allows at most {limit} for a B-setup"
