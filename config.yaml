@@ -363,3 +363,57 @@ output:
 journal:
   path: "journal.db"
   use_as_positions: true
+
+# ----------------------------------------------------------------------------
+# SCAN HISTORY
+#
+# Every completed scan is archived, and every A or B setup it emitted is marked
+# forward at the horizons below whether or not it was traded. The journal
+# answers the same questions from real trades but needs years to reach a
+# readable sample; this reaches one in months, on an unbiased sample that also
+# contains the setups Layer 5 blocked — the control group a journal can never
+# have.
+#
+# Marking is not a backtest. A shadow setup is measured from the scan bar's
+# close with the stop the scan proposed and held for a fixed number of
+# sessions: no entry zone, no trailing, no discretion. That makes it a fair
+# comparison BETWEEN setups and a poor estimate of what the strategy returns.
+# ----------------------------------------------------------------------------
+history:
+  enabled: true
+  path: "scans.db"
+  # Sessions after the scan bar at which each setup is measured. The last one
+  # decides when a setup stops being re-fetched, so a long horizon keeps the
+  # daily marking pass working for longer.
+  horizons: [5, 10, 20]
+  # Scans older than the newest N keep their summary, their setups and every
+  # mark; only the verbatim copy of the full result is dropped. That blob is
+  # the sole large thing stored, and reopening a six-month-old scan intact is
+  # a rare want.
+  keep_full_results: 60
+  # Mark pending setups automatically at the end of a scan. One history fetch
+  # per symbol still inside its longest horizon, almost all of them cached.
+  mark_after_scan: true
+
+# ----------------------------------------------------------------------------
+# NEAR MISSES
+#
+# The funnel's output is pass/fail, so a stock that missed on relative strength
+# by 0.3 points and one that missed by 30 are recorded identically. The first
+# belongs on a watchlist; the second does not. A near miss is a stock where
+# exactly one failing check stands between it and a B-setup.
+#
+# It relaxes nothing. These stay eliminated, Layer 5 never sees them, and they
+# are never sized or ranked alongside real setups.
+# ----------------------------------------------------------------------------
+near_miss:
+  enabled: true
+  # How close is worth listing, measured in units of one ordinary session's
+  # move for the blocking check (the same tolerances that mark a passing check
+  # as fragile). 1.0 means "one normal session would clear it". Being one
+  # check away is common — roughly a third of the eliminated pile — so without
+  # a cutoff the list is too long to act on. Set to 0 to keep every one.
+  max_distance: 1.5
+  # Cap on how many are shown in the CLI and the report; the API returns all
+  # of them within the distance above.
+  limit: 25

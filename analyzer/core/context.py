@@ -121,6 +121,11 @@ class ProfileContext:
         return self.directory / "positions.json"
 
     @property
+    def history_path(self) -> Path:
+        return self.directory / (self.config.get("history", {}).get("path")
+                                 or "scans.db")
+
+    @property
     def screens_dir(self) -> Path:
         return self.directory / "screens"
 

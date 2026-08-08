@@ -30,6 +30,9 @@ from ..core.context import (ProfileContext, build_context, editable_schema,
                             load_profile_screens, prune_overrides,
                             resolve_screen)
 from ..core.universe import INDEX_FILES, Universe
+from ..history import compare as history_compare
+from ..history import service as history_service
+from ..history import analytics as history_analytics
 from ..journal import EXIT_REASONS, Journal, JournalError, Trade, analyse, from_scan
 from ..swing import exits
 from ..swing import report as report_mod
@@ -188,17 +191,27 @@ def _run_scan(scan_id: str, screen_name: str, no_cache: bool,
     try:
         cfg = ctx.config
         screen = resolve_screen(ctx, screen_name)
-        result = Scanner(cfg).scan(screen, use_cache=not no_cache,
-                                   progress=progress, ctx=ctx)
+        scanner = Scanner(cfg)
+        result = scanner.scan(screen, use_cache=not no_cache,
+                              progress=progress, ctx=ctx)
         include = cfg["output"]["include_in_report"]
         path = report_mod.write(result, ctx.reports_dir, include)
+        payload = result.to_dict(include=include)
         with _lock:
+            funnel = dict(_scans[scan_id].get("funnel") or {})
             _scans[scan_id].update(
                 status="done", stage="Done",
-                result=result.to_dict(include=include),
+                result=payload,
                 report=str(path),
                 finished=datetime.now().isoformat(timespec="seconds"),
             )
+        # After the result is visible, not before: archiving also marks every
+        # setup whose horizon has printed, which costs a history fetch per
+        # symbol and is no reason to keep the user waiting on a finished scan.
+        archived = history_service.record_scan(ctx, payload, scan_id=scan_id,
+                                               funnel=funnel, feed=scanner.feed)
+        with _lock:
+            _scans[scan_id]["archived"] = archived
     except Exception as exc:
         log.exception("scan failed")
         with _lock:
@@ -594,6 +607,102 @@ def api_simulate(body: SimulateIn,
 
 
 # ---------------------------------------------------------------------------
+# Scan history
+# ---------------------------------------------------------------------------
+
+def _history(ctx: ProfileContext):
+    return history_service.open_history(ctx)
+
+
+@app.get("/api/history/scans")
+def api_history_scans(screen: str | None = None, limit: int = 60,
+                      since: str | None = None,
+                      ctx: ProfileContext = Depends(current_context)) -> JSONResponse:
+    history = _history(ctx)
+    return JSONResponse(_jsonable({
+        "scans": [s.to_dict() for s in
+                  history.scans(screen=screen, limit=limit, since=since)],
+        "counts": history.counts(),
+        "settings": history_service.settings(ctx.config),
+    }))
+
+
+@app.get("/api/history/scans/{scan_rowid}")
+def api_history_scan(scan_rowid: int, full: bool = False,
+                     ctx: ProfileContext = Depends(current_context)) -> JSONResponse:
+    history = _history(ctx)
+    scan = history.scan(scan_rowid)
+    if scan is None:
+        raise HTTPException(404, "No such archived scan")
+    out: dict[str, Any] = {"scan": scan.to_dict()}
+    if full:
+        # None when the blob has been pruned; the summary and setups survive,
+        # so the UI shows those rather than reporting the scan as missing.
+        out["result"] = history.result(scan_rowid)
+    out["setups"] = [s.to_dict() for s in
+                     history.setups(scan_rowid=scan_rowid, with_marks=True)]
+    return JSONResponse(_jsonable(out))
+
+
+@app.get("/api/history/diff")
+def api_history_diff(current: int | None = None, previous: int | None = None,
+                     screen: str | None = None,
+                     ctx: ProfileContext = Depends(current_context)) -> JSONResponse:
+    history = _history(ctx)
+    if current is None:
+        latest = history.latest(screen=screen)
+        if latest is None:
+            raise HTTPException(404, "Nothing archived yet")
+        current = latest.id
+    try:
+        return JSONResponse(_jsonable(
+            history_compare.diff(history, current, previous)))
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+
+
+@app.get("/api/history/streaks")
+def api_history_streaks(screen: str | None = None, lookback: int = 20,
+                        ctx: ProfileContext = Depends(current_context)) -> JSONResponse:
+    return JSONResponse(_jsonable(
+        history_compare.streaks(_history(ctx), screen=screen, lookback=lookback)))
+
+
+@app.get("/api/history/regime")
+def api_history_regime(limit: int = 120,
+                       ctx: ProfileContext = Depends(current_context)) -> JSONResponse:
+    return JSONResponse(_jsonable(
+        history_compare.regime_series(_history(ctx), limit=limit)))
+
+
+@app.get("/api/history/performance")
+def api_history_performance(horizon: int = 20, screen: str | None = None,
+                            since: str | None = None,
+                            ctx: ProfileContext = Depends(current_context)
+                            ) -> JSONResponse:
+    history = _history(ctx)
+    out = history_analytics.analyse(history, horizon=horizon, screen=screen,
+                                    since=since)
+    out["horizons"] = history_service.settings(ctx.config)["horizons"]
+    out["best"] = history_analytics.leaderboard(history, horizon=horizon,
+                                                screen=screen, since=since)
+    out["worst"] = history_analytics.leaderboard(history, horizon=horizon,
+                                                 screen=screen, since=since,
+                                                 worst=True)
+    return JSONResponse(_jsonable(out))
+
+
+@app.get("/api/history/symbol/{symbol}")
+def api_history_symbol(symbol: str,
+                       ctx: ProfileContext = Depends(current_context)) -> JSONResponse:
+    """Every time this symbol has been named, and what followed each time."""
+    setups = _history(ctx).setups(symbol=symbol.upper(), with_marks=True,
+                                  limit=500)
+    return JSONResponse(_jsonable({"symbol": symbol.upper(),
+                                   "setups": [s.to_dict() for s in setups]}))
+
+
+# ---------------------------------------------------------------------------
 # Journal
 # ---------------------------------------------------------------------------
 
@@ -692,6 +801,8 @@ MODULES = [
      "description": "Record trades and measure what actually worked"},
     {"id": "positions", "label": "Positions", "icon": "layers", "group": "Analyse",
      "description": "The open book Layer 5 enforces against"},
+    {"id": "history", "label": "History", "icon": "clock", "group": "Analyse",
+     "description": "Every past scan, what changed, and how the picks did"},
     {"id": "screens", "label": "Screens", "icon": "filter", "group": "Configure",
      "description": "Define the universes you scan"},
     {"id": "settings", "label": "Settings", "icon": "sliders", "group": "Configure",

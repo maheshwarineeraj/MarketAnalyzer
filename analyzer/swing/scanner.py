@@ -97,6 +97,33 @@ class Skipped:
         return {"symbol": self.symbol, "reason": self.reason, "stage": self.stage}
 
 
+def _near_miss_row(e: Evaluation) -> dict:
+    """A near miss as the watchlist needs it — not the whole evaluation.
+
+    The blocking check's fields are named explicitly rather than merged in:
+    both a stock and a check have a `name`, and splatting one over the other
+    silently replaces every symbol's name with "EMA band (entry location)".
+    """
+    nm = e.near_miss
+    return {
+        "symbol": e.symbol, "name": e.name, "sector": e.sector,
+        "close": round(e.snapshot.close, 2),
+        "quality_score": round(e.quality_score, 1),
+        "rs": None if e.rs is None else round(e.rs, 2),
+        "cap_tier": e.cap_tier,
+        "market_cap_cr": (None if e.market_cap_cr is None
+                          else round(e.market_cap_cr)),
+        "check": nm.get("check"),
+        "check_name": nm.get("name"),
+        "layer": nm.get("layer"),
+        "value": nm.get("value"),
+        "needs": nm.get("needs"),
+        "shortfall": nm.get("shortfall"),
+        "distance": nm.get("distance"),
+        "alternatives": nm.get("alternatives") or [],
+    }
+
+
 @dataclass
 class ScanResult:
     screen: str
@@ -114,11 +141,42 @@ class ScanResult:
     duration_s: float = 0.0
     ranking_mode: str = ""
     warnings: list[str] = field(default_factory=list)
+    #: Cutoff for `near_misses`, in units of one ordinary session's move for
+    #: the blocking check. Zero keeps every near miss, negative turns the list
+    #: off entirely. Set from config by the scanner so a result stays
+    #: self-describing once it has been serialised.
+    near_miss_max_distance: float = 0.0
 
     @property
     def tradeable(self) -> list[Evaluation]:
         return [e for e in self.a_setups + self.b_setups
                 if e.risk.get("tradeable")]
+
+    @property
+    def near_misses(self) -> list[Evaluation]:
+        """Eliminated names that one check stands between and a B-setup.
+
+        Nearest first, measured in units of one ordinary session's move for
+        the blocking check so that names blocked on different checks can be
+        ordered against each other at all. Checks whose distance is not
+        comparable between stocks sort last rather than being hidden.
+
+        Being one check away is common — a third of the eliminated pile on a
+        typical run — so the list is only useful once it is cut down to the
+        genuinely close, which is what `near_miss_max_distance` does.
+        """
+        if self.near_miss_max_distance < 0:
+            return []
+        found = [e for e in self.eliminated if e.near_miss]
+        if self.near_miss_max_distance > 0:
+            found = [e for e in found
+                     if (e.near_miss.get("distance") is not None
+                         and e.near_miss["distance"] <= self.near_miss_max_distance)]
+        return sorted(found, key=lambda e: (
+            e.near_miss.get("distance") is None,
+            e.near_miss.get("distance") or 0.0,
+            -e.quality_score,
+        ))
 
     def to_dict(self, include: str = "eliminated") -> dict:
         out = {
@@ -136,7 +194,15 @@ class ScanResult:
                 "eliminated": len(self.eliminated),
                 "skipped": len(self.skipped),
                 "tradeable": len(self.tradeable),
+                "near_miss": len(self.near_misses),
             },
+            # Always included, whatever `include` says — this is the part of
+            # the eliminated pile most likely to be wanted, and it is short
+            # once the distance cutoff has been applied. Compact rather than
+            # full evaluations, because when `include` is "eliminated" the
+            # same stocks are already in that list in full.
+            "near_misses": [_near_miss_row(e) for e in self.near_misses],
+            "near_miss_max_distance": self.near_miss_max_distance,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "duration_s": round(self.duration_s, 1),
@@ -323,6 +389,9 @@ class Scanner:
         emit("Ranking", 0, 0)
         ranking.annotate(result.a_setups + result.b_setups, cfg)
         result.ranking_mode = (cfg.get("ranking", {}) or {}).get("mode", "composite")
+        nm = cfg.get("near_miss", {}) or {}
+        result.near_miss_max_distance = (
+            float(nm.get("max_distance") or 0.0) if nm.get("enabled", True) else -1.0)
         result.a_setups.sort(key=ranking.sort_key)
         result.b_setups.sort(key=ranking.sort_key)
         result.eliminated.sort(key=lambda e: -e.quality_score)

@@ -59,6 +59,9 @@ Then start the dashboard and create your account:
 The first account created becomes the administrator. Everything is stored under
 `data/` on this machine.
 
+On macOS, add `.[desktop]` to the install to get the menu bar app that starts
+and stops that server for you — see [Desktop app](#desktop-app-macos).
+
 ## Accounts and profiles
 
 Each account has its own journal, positions, screens and settings. Within an
@@ -107,6 +110,10 @@ reasoning behind every check:
 .venv/bin/analyzer serve
 ```
 
+**Desktop app** (macOS) — a control panel and a menu bar item that start and
+stop that server, so the dashboard is a double-click rather than a terminal you
+have to leave open. See [Desktop app](#desktop-app-macos).
+
 Other commands:
 
 | Command | What it does |
@@ -126,6 +133,71 @@ Global flags: `--user` and `--profile` select whose data to act on.
 
 Useful flags: `--no-cache` (bypass the 15-minute price cache), `--json out.json`
 (raw result), `--account 2500000` (override sizing capital for one run).
+
+## Desktop app (macOS)
+
+The dashboard needs a server running, and remembering to start one in a
+terminal is friction on the way to a five-minute morning check. The desktop app
+removes it: a menu bar item that owns the server's lifecycle.
+
+```bash
+.venv/bin/analyzer desktop install
+```
+
+That builds `~/Applications/Market Analyzer.app`. Double-click it — it takes a
+Dock icon, opens its control panel, starts the server and opens the dashboard,
+so the one click is the whole interaction.
+
+Two surfaces onto the same state:
+
+**The control panel** — a status light and address at the top, then Start /
+Stop / Restart and Open Dashboard, the port, the launch settings, and a live
+tail of the server log. Closing it hides it; the app keeps running. Reopen from
+the Dock icon, from the menu bar item, or with ⌘, — and if a window every
+morning is not wanted once *Open at Login* is on, untick **Show this window at
+launch**.
+
+**The menu bar item** — the same actions without leaving what you are doing.
+Solid while the server is up, dimmed while it is not.
+
+| Control | |
+| --- | --- |
+| **Open Dashboard** (⌘O) | Opens the browser; starts the server first if it is down |
+| **Start / Stop / Restart Server** | Greyed out while a transition is in flight |
+| **Port** | Change it; a running server is restarted onto the new one |
+| **Run in Background** | Switch process model — see below |
+| **Start the server when this app opens** | On by default |
+| **Open the dashboard once the server is up** | On by default |
+| **Open at Login** | Launches the app itself at login |
+| **Server log** | Tailed in the panel; **Open in Console** for the whole file |
+| **Reveal Data Folder** | Opens `data/` in Finder |
+
+**Two process models.** By default the server is a child of the menu bar app:
+quitting the app stops it, and nothing is installed on the machine. Turning on
+*Run in Background* moves it to a launchd agent instead, which outlives the app,
+restarts itself if it crashes, and comes back after a reboot. The setting is a
+toggle either way — switching back removes the agent.
+
+If the app is force-quit or the Mac loses power, the server can be left running.
+The next launch finds it through its pid file and adopts it, so Stop still works
+rather than leaving an orphan holding the port. A server started some other way
+— `analyzer serve` in a terminal — is reported as *Running (started elsewhere)*
+with Stop disabled, because a stop request could not reach it.
+
+The bundle is a thin one: an icon, a launcher, and a copy of the framework
+interpreter with `Contents/lib` symlinked at the virtualenv. Nothing of the
+environment is duplicated, so editing source needs no rebuild — but **moving
+the checkout or recreating the virtualenv does**. Rerun
+`analyzer desktop install`.
+
+```bash
+.venv/bin/analyzer desktop status      # state, URL, process model, log path
+.venv/bin/analyzer desktop run         # run the menu bar app without installing
+.venv/bin/analyzer desktop uninstall   # remove the bundle and both launch agents
+```
+
+Preferences live in `~/Library/Application Support/Market Analyzer/`, logs in
+`~/Library/Logs/Market Analyzer/`. Neither is touched by `uninstall`.
 
 ## Screens
 
@@ -243,6 +315,50 @@ is noise, and under 20 any split is directional at best.
 
 With `journal.use_as_positions: true` (the default) open trades feed Layers 5A,
 5B and 5E directly and `positions.json` is ignored.
+
+## Scan history
+
+Every completed scan is archived, and every A and B setup it named is measured
+forward at 5, 10 and 20 sessions — whether or not it was traded.
+
+```bash
+analyzer history list                  # archived scans, newest first
+analyzer history diff                  # new, dropped, held, upgraded B → A
+analyzer history streaks               # names that keep qualifying
+analyzer history regime                # Layer 0 over time
+analyzer history performance           # what the picks did next
+analyzer history mark                  # fill in returns that are now due
+```
+
+Scans are keyed on the **bar date** they evaluated, not the clock, so running
+the scanner three times over one close is one observation rather than three.
+
+Three things fall out of keeping them. **Diffs**: a name in its fourth
+consecutive session as an A-setup is a different proposition from one that
+qualified this morning, and no single scan can say which it is. **A regime
+timeline**: Layer 0 gates everything below it, so a run of empty scans is
+usually the regime and not a fault — but only a series shows that.
+
+And **shadow performance**, which is the reason the rest exists. `journal
+stats` answers the same questions from real trades, but a few trades a month
+will not reach a readable sample for years. The scanner names a handful of
+setups every session and each one already carries its position under *all four*
+ranking modes, so marking them forward settles which ranking predicts — and
+whether the A/B gate and the quality score predict — in months rather than
+decades. It also measures the setups Layer 5 *blocked*, which is a control
+group no trade journal can ever contain.
+
+It is not a backtest. A shadow setup is measured from the scan bar's close with
+the stop that scan proposed and held for a fixed number of sessions: no entry
+zone, no trailing stop, no discretion. That makes it a fair comparison
+**between** setups and a poor estimate of what the strategy returns. Both the
+raw return and the R multiple are reported, because they answer different
+questions — the return is about the names chosen, the R multiple is about the
+trades they imply, and a stop touched inside the horizon settles at −1R however
+the price ended up.
+
+Set `history.enabled: false` to switch the whole thing off, or pass
+`--no-history` to a single scan.
 
 ## Positions
 
@@ -523,7 +639,20 @@ analyzer/
     store.py           SQLite storage
     analytics.py       the analysis the framework prescribes
     cli.py             journal subcommands
+  history/             the scan archive — also not swing-specific
+    store.py           SQLite storage for scans, setups and forward marks
+    track.py           marking setups forward once the sessions print
+    compare.py         diffs between scans, streaks, the regime timeline
+    analytics.py       what the picks did next, in aggregate
   web/                 API + built frontend; a module registry drives the nav
+  desktop/             macOS menu bar app — the server's lifecycle, nothing else
+    settings.py        port, process model, launch behaviour
+    supervisor.py      start/stop/restart as a child process or a launchd job
+    launchagent.py     the plists behind background mode and start-at-login
+    menubar.py         the status item, and the state both surfaces read
+    panel.py           the control panel window
+    icons.py           the artwork, drawn from the same mark as the favicon
+    bundle.py          assembles Analyzer.app
 frontend/              React + Vite source for the dashboard
 data/                  accounts, and one directory per profile (gitignored)
 reports/               generated HTML reports
