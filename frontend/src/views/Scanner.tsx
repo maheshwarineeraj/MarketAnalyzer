@@ -10,6 +10,8 @@ import {
 import { ScanFunnel } from "../components/ScanFunnel";
 import { SetupDetail } from "../components/SetupDetail";
 import { RegimeBanner } from "../components/RegimeBanner";
+import { ScanFilters, applyFilters, EMPTY_FILTERS, type Filters }
+  from "../components/ScanFilters";
 
 const inr2 = (n: number | null | undefined) =>
   n == null ? "—" : "₹" + n.toLocaleString("en-IN",
@@ -29,6 +31,7 @@ export function Scanner({ boot, screens, onScanned }: {
   const [error, setError] = useState("");
   const [tab, setTab] = useState<"setups" | "eliminated" | "skipped">("setups");
   const [detail, setDetail] = useState<Setup | null>(null);
+  const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   const scanIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -39,6 +42,7 @@ export function Scanner({ boot, screens, onScanned }: {
   async function run() {
     setError(""); setScanning(true); setResult(null);
     setFunnel({}); setStage("Starting"); setProgress({ done: 0, total: 0 });
+    setFilters(EMPTY_FILTERS);
     try {
       const { scan_id } = await api.startScan(screen, fresh);
       scanIdRef.current = scan_id;
@@ -64,6 +68,8 @@ export function Scanner({ boot, screens, onScanned }: {
 
   const setups = useMemo(
     () => (result ? [...result.a_setups, ...result.b_setups] : []), [result]);
+  const visible = useMemo(
+    () => applyFilters(setups, filters), [setups, filters]);
 
   const pointsMode = result?.ranking_mode === "points";
 
@@ -214,14 +220,26 @@ export function Scanner({ boot, screens, onScanned }: {
                 ))}
             </div>
 
+            {tab === "setups" && (
+              <ScanFilters rows={setups} filters={filters} shown={visible.length}
+                           onChange={setFilters} />
+            )}
+
             <Card pad={false}>
               {tab === "setups" && (
-                <DataTable rows={setups} cols={cols} rowKey={(r) => r.symbol}
+                <DataTable rows={visible} cols={cols} rowKey={(r) => r.symbol}
                            initialSort={{ key: "rank", asc: true }}
                            onRow={setDetail}
-                           empty={<Empty icon="shield" title="Nothing qualified today">
-                             That is the framework working, not failing.
-                           </Empty>} />
+                           empty={setups.length ? (
+                             <Empty icon="filter" title="No setups match these filters">
+                               {setups.length} setup(s) passed the scan — widen or
+                               clear the filters to see them.
+                             </Empty>
+                           ) : (
+                             <Empty icon="shield" title="Nothing qualified today">
+                               That is the framework working, not failing.
+                             </Empty>
+                           )} />
               )}
               {tab === "eliminated" && (
                 <DataTable rows={result.eliminated} rowKey={(r) => r.symbol}

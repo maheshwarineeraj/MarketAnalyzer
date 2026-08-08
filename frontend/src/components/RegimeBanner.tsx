@@ -54,8 +54,10 @@ export function RegimeBanner({ regime }: { regime: Regime }) {
 
   return (
     <Card className={`regime regime--${regime.regime}`}>
+      {/* as_of is the last COMPLETED session, not the calendar date. Before
+          the open those differ, and calling it "today" was simply wrong. */}
       <div className="regime-eyebrow">
-        Today's market conditions · {regime.as_of}
+        Market as of · {regime.as_of}
       </div>
 
       <div className="regime-headline">
