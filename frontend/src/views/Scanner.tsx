@@ -29,7 +29,8 @@ export function Scanner({ boot, screens, onScanned }: {
   const [funnel, setFunnel] = useState<Record<string, number>>({});
   const [result, setResult] = useState<ScanResult | null>(null);
   const [error, setError] = useState("");
-  const [tab, setTab] = useState<"setups" | "eliminated" | "skipped">("setups");
+  const [tab, setTab] = useState<
+    "setups" | "near" | "eliminated" | "skipped">("setups");
   const [detail, setDetail] = useState<Setup | null>(null);
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   const scanIdRef = useRef<string | null>(null);
@@ -206,12 +207,14 @@ export function Scanner({ boot, screens, onScanned }: {
               <Stat label="A-setups" value={result.counts.A} tone="pass" />
               <Stat label="B-setups" value={result.counts.B} tone="warn" />
               <Stat label="Tradeable" value={result.counts.tradeable} />
+              <Stat label="One check away" value={result.counts.near_miss ?? 0} />
               <Stat label="Eliminated" value={result.counts.eliminated} />
               <Stat label="Not evaluated" value={result.counts.skipped} />
             </div>
 
             <div className="tabs">
               {([["setups", `Setups (${setups.length})`],
+                 ["near", `One check away (${(result.near_misses ?? []).length})`],
                  ["eliminated", `Eliminated (${result.eliminated.length})`],
                  ["skipped", `Not evaluated (${result.skipped.length})`]] as const)
                 .map(([k, l]) => (
@@ -240,6 +243,34 @@ export function Scanner({ boot, screens, onScanned }: {
                                That is the framework working, not failing.
                              </Empty>
                            )} />
+              )}
+              {tab === "near" && (
+                <DataTable rows={result.near_misses ?? []}
+                           rowKey={(r) => r.symbol}
+                           initialSort={{ key: "distance", asc: true }}
+                           empty={
+                             <Empty icon="filter" title="Nothing close today">
+                               A near miss is a name where exactly one failing
+                               check stands between it and a B-setup.
+                             </Empty>
+                           }
+                           cols={[
+                             { key: "symbol", label: "Symbol", sort: (r) => r.symbol,
+                               render: (r) => <b>{r.symbol}</b> },
+                             { key: "check_name", label: "Blocking check",
+                               sort: (r) => r.check_name ?? "",
+                               render: (r) => r.check_name ?? "—" },
+                             { key: "value", label: "Now",
+                               render: (r) => r.value ?? "—" },
+                             { key: "distance", label: "Gap", num: true,
+                               sort: (r) => r.distance ?? 99,
+                               render: (r) => r.distance == null ? "—"
+                                 : <span className={r.distance <= 0.5 ? "pos" : ""}>
+                                     {r.distance.toFixed(2)}</span> },
+                             { key: "needs", label: "What would clear it",
+                               render: (r) => <span className="wrap muted">
+                                 {r.needs}</span> },
+                           ]} />
               )}
               {tab === "eliminated" && (
                 <DataTable rows={result.eliminated} rowKey={(r) => r.symbol}

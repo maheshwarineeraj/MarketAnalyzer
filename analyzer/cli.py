@@ -8,6 +8,7 @@ import json
 import logging
 import sys
 import webbrowser
+from datetime import datetime
 from pathlib import Path
 
 from rich.console import Console
@@ -24,6 +25,8 @@ from .core.cli_context import CliContextError, add_identity_args
 from .core.cli_context import resolve as resolve_identity
 from .core.config import load_config
 from .core.context import load_profile_screens, resolve_screen
+from . import alerts as alerts_mod
+from .alerts import service as alert_service
 from .history import analytics as history_analytics
 from .history import compare as history_compare
 from .history import service as history_service
@@ -499,6 +502,114 @@ def _report_archive(archived: dict) -> None:
 # Scan history
 # ---------------------------------------------------------------------------
 
+ALERT_STYLE = {"critical": "bold red", "warning": "yellow", "info": "cyan"}
+
+
+def cmd_watch(args) -> int:
+    """The unprompted check, run by hand or by the launchd agent."""
+    who = resolve_identity(args.config, args.user, args.profile)
+    ctx = who.context
+
+    if args.quiet:
+        out = alert_service.run(
+            ctx, screen=args.screen, use_cache=not args.no_cache,
+            review_positions=not args.no_positions,
+            run_scan=not args.no_scan, do_notify=not args.no_notify)
+    else:
+        with Progress(SpinnerColumn(),
+                      TextColumn("[progress.description]{task.description}"),
+                      TimeElapsedColumn(), console=console,
+                      transient=True) as prog:
+            task = prog.add_task("Starting", total=None)
+            out = alert_service.run(
+                ctx, screen=args.screen, use_cache=not args.no_cache,
+                review_positions=not args.no_positions,
+                run_scan=not args.no_scan, do_notify=not args.no_notify,
+                progress=lambda stage: prog.update(task, description=stage))
+
+    if args.json:
+        Path(args.json).write_text(json.dumps(out, indent=2, default=str))
+
+    if args.quiet:
+        # The launchd job's stdout goes to a log nobody reads unless something
+        # looks wrong, so keep it to one greppable line per run.
+        console.print(f"[{datetime.now().isoformat(timespec='seconds')}] "
+                      f"{out['new']} new alerts, {out['notified']} notified · "
+                      + " · ".join(f"{k}: {v}" for k, v in out["stages"].items()))
+        return 0
+
+    console.print()
+    t = Table(show_header=False, box=None)
+    for stage, status in out["stages"].items():
+        ok = not str(status).startswith("failed")
+        t.add_row(Text("✓" if ok else "✗", style="green" if ok else "red"),
+                  stage.title(), Text(str(status), style="dim"))
+    console.print(t)
+
+    for w in out["warnings"]:
+        console.print(f"[yellow]⚠ {w}[/yellow]")
+
+    if not out["new"]:
+        console.print("\n[dim]Nothing new to report. Alerts are deduplicated, "
+                      "so a trigger that already fired is not raised again.[/dim]")
+    else:
+        console.print()
+        _alert_table([_alert_from_dict(a) for a in out["alerts"]],
+                     title=f"{out['new']} new")
+        if out["notified"]:
+            console.print(f"\n[dim]{out['notified']} delivered to Notification "
+                          f"Centre.[/dim]")
+        elif not args.no_notify:
+            console.print("\n[dim]Not notified — the menu bar app is running "
+                          "and posts these itself.[/dim]")
+
+    s = out["summary"]
+    console.print(f"\n[dim]{s['unread']} unread of {s['total']} kept "
+                  f"({s['critical']} critical, {s['warning']} warning).[/dim]")
+    return 0
+
+
+def _alert_from_dict(d: dict):
+    known = {f for f in alerts_mod.Alert.__dataclass_fields__}
+    return alerts_mod.Alert(**{k: v for k, v in d.items() if k in known})
+
+
+def _alert_table(rows, title: str = "Alerts") -> None:
+    t = Table(title=title, title_justify="left", show_header=True,
+              header_style="bold", box=None)
+    t.add_column("", width=2)
+    t.add_column("When", style="dim")
+    t.add_column("Alert", style="bold")
+    t.add_column("Detail")
+    for a in rows:
+        style = ALERT_STYLE.get(a.level, "white")
+        mark = "●" if not a.read else "○"
+        t.add_row(Text(mark, style=style), (a.created_at or "")[5:16],
+                  Text(a.title, style=style), Text(a.body, style="dim"))
+    console.print(t)
+
+
+def cmd_alerts(args) -> int:
+    who = resolve_identity(args.config, args.user, args.profile)
+    store = alert_service.open_store(who.context)
+
+    if args.read:
+        n = store.mark_all_read()
+        store.save()
+        console.print(f"Marked {n} alert(s) read.")
+        return 0
+
+    rows = store.unread() if args.unread else store.recent(args.limit)
+    if not rows:
+        console.print("[dim]No alerts. Run `analyzer watch` to check now.[/dim]")
+        return 0
+    console.print()
+    _alert_table(sorted(rows, key=lambda a: a.created_at or "", reverse=True))
+    s = store.summary()
+    console.print(f"\n[dim]{s['unread']} unread of {s['total']}.[/dim]")
+    return 0
+
+
 def _history_ctx(args):
     who = resolve_identity(args.config, args.user, args.profile)
     return who.context, history_service.open_history(who.context)
@@ -962,6 +1073,28 @@ def main(argv: list[str] | None = None) -> int:
     ps.add_argument("--no-cache", action="store_true")
     ps.add_argument("--json", help="write the raw review to this JSON path")
     ps.set_defaults(func=cmd_positions)
+
+    w = sub.add_parser("watch",
+                       help="the unprompted check — stops, exits, and what a "
+                            "fresh scan turned up")
+    w.add_argument("--screen", help="screen for the scan (default: from config)")
+    w.add_argument("--no-positions", action="store_true",
+                   help="skip the open-book review")
+    w.add_argument("--no-scan", action="store_true",
+                   help="review positions only; do not scan")
+    w.add_argument("--no-notify", action="store_true",
+                   help="record alerts without posting a notification")
+    w.add_argument("--no-cache", action="store_true")
+    w.add_argument("--quiet", action="store_true",
+                   help="one line of output — what the launchd agent uses")
+    w.add_argument("--json", help="write the full run to this JSON path")
+    w.set_defaults(func=cmd_watch)
+
+    al = sub.add_parser("alerts", help="what the last checks turned up")
+    al.add_argument("--unread", action="store_true", help="unread only")
+    al.add_argument("--read", action="store_true", help="mark everything read")
+    al.add_argument("--limit", type=int, default=30)
+    al.set_defaults(func=cmd_alerts)
 
     h = sub.add_parser("history",
                        help="the scan archive — what was seen, and what followed")

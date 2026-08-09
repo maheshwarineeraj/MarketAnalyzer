@@ -29,6 +29,7 @@ from ..core.config import Screen, save_screen
 from ..core.context import (ProfileContext, build_context, editable_schema,
                             load_profile_screens, prune_overrides,
                             resolve_screen)
+from ..alerts import service as alert_service
 from ..core.universe import INDEX_FILES, Universe
 from ..history import compare as history_compare
 from ..history import service as history_service
@@ -607,6 +608,52 @@ def api_simulate(body: SimulateIn,
 
 
 # ---------------------------------------------------------------------------
+# Alerts and the watchlist
+# ---------------------------------------------------------------------------
+
+@app.get("/api/alerts")
+def api_alerts(limit: int = 50, unread: bool = False,
+               ctx: ProfileContext = Depends(current_context)) -> JSONResponse:
+    store = alert_service.open_store(ctx)
+    rows = store.unread() if unread else store.recent(limit)
+    return JSONResponse(_jsonable({
+        "alerts": [a.to_dict() for a in
+                   sorted(rows, key=lambda a: a.created_at or "", reverse=True)],
+        "summary": store.summary(),
+        "settings": alert_service.settings(ctx.config),
+    }))
+
+
+@app.post("/api/alerts/read")
+def api_alerts_read(ctx: ProfileContext = Depends(current_context)) -> dict:
+    store = alert_service.open_store(ctx)
+    n = store.mark_all_read()
+    store.save()
+    return {"marked": n}
+
+
+@app.get("/api/watchlist")
+def api_watchlist(screen: str | None = None,
+                  ctx: ProfileContext = Depends(current_context)) -> JSONResponse:
+    """The newest archived scan's near misses, nearest first."""
+    history = _history(ctx)
+    rows = history_compare.watchlist(history, screen=screen)
+    latest = history.latest(screen=screen)
+    upgrades = None
+    if latest is not None:
+        try:
+            upgrades = history_compare.near_miss_upgrades(history, latest.id)
+        except ValueError:
+            upgrades = None
+    return JSONResponse(_jsonable({
+        "watchlist": rows,
+        "scan": latest.to_dict() if latest else None,
+        "upgraded": (upgrades or {}).get("upgraded", []),
+        "closer": (upgrades or {}).get("closer", []),
+    }))
+
+
+# ---------------------------------------------------------------------------
 # Scan history
 # ---------------------------------------------------------------------------
 
@@ -803,6 +850,8 @@ MODULES = [
      "description": "The open book Layer 5 enforces against"},
     {"id": "history", "label": "History", "icon": "clock", "group": "Analyse",
      "description": "Every past scan, what changed, and how the picks did"},
+    {"id": "watchlist", "label": "Watchlist", "icon": "bell", "group": "Analyse",
+     "description": "Names one check away, and what the last check turned up"},
     {"id": "screens", "label": "Screens", "icon": "filter", "group": "Configure",
      "description": "Define the universes you scan"},
     {"id": "settings", "label": "Settings", "icon": "sliders", "group": "Configure",

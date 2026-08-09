@@ -128,7 +128,9 @@ export interface ScanResult {
                sector_counts: Record<string, number> };
   health: Record<string, number>;
   counts: { A: number; B: number; eliminated: number; skipped: number;
-            tradeable: number };
+            tradeable: number; near_miss: number };
+  near_misses: NearMiss[];
+  near_miss_max_distance: number;
   scanned: number; duration_s: number; ranking_mode: string;
   warnings: string[]; started_at: string; finished_at: string;
 }
@@ -289,6 +291,45 @@ export interface ShadowAnalysis {
   best?: ShadowLeader[]; worst?: ShadowLeader[];
 }
 
+
+/* ---------------- alerts and the watchlist ---------------- */
+
+export interface AppAlert {
+  key: string; kind: string; level: "critical" | "warning" | "info";
+  symbol: string | null; title: string; body: string;
+  action: string | null; data: Record<string, unknown>;
+  created_at: string; notified_at: string | null; read: boolean;
+}
+export interface AlertSummary {
+  total: number; unread: number; critical: number; warning: number;
+  latest: string | null;
+}
+export interface WatchEntry {
+  symbol: string; name: string | null; sector: string | null;
+  setup: string; rank: number | null; quality_score: number | null;
+  rs: number | null; reference_price: number;
+  blocked_by?: string | null; needs?: string | null; distance?: number | null;
+  was_blocked_by?: string | null; was_needing?: string | null;
+  was_distance?: number | null; scan_date?: string;
+}
+export interface WatchlistPayload {
+  watchlist: WatchEntry[];
+  scan: ArchivedScan | null;
+  upgraded: WatchEntry[];
+  closer: WatchEntry[];
+}
+
+/* Near misses as a scan reports them, before they reach the archive. */
+export interface NearMiss {
+  symbol: string; name: string; sector: string; close: number;
+  quality_score: number; rs: number | null; cap_tier: string;
+  market_cap_cr: number | null;
+  check: string | null; check_name: string | null; layer: string | null;
+  value: string | null; needs: string | null;
+  shortfall: number | null; distance: number | null;
+  alternatives: string[];
+}
+
 export interface ScreenDef {
   name: string; label: string; description: string; source: string;
   index: string | null; symbols: string[];
@@ -386,6 +427,14 @@ export const api = {
   historyPerformance: (horizon = 20, screen?: string) =>
     get<ShadowAnalysis>(`/api/history/performance?horizon=${horizon}${
       screen ? `&screen=${screen}` : ""}`),
+  alerts: (unread = false, limit = 50) =>
+    get<{ alerts: AppAlert[]; summary: AlertSummary;
+          settings: Record<string, unknown> }>(
+      `/api/alerts?limit=${limit}${unread ? "&unread=true" : ""}`),
+  markAlertsRead: () => post<{ marked: number }>("/api/alerts/read", {}),
+  watchlist: (screen?: string) =>
+    get<WatchlistPayload>(`/api/watchlist${screen ? `?screen=${screen}` : ""}`),
+
   historySymbol: (symbol: string) =>
     get<{ symbol: string; setups: ArchivedSetup[] }>(
       `/api/history/symbol/${encodeURIComponent(symbol)}`),

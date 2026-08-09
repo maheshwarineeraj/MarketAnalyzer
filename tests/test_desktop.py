@@ -445,3 +445,76 @@ def test_the_bundled_interpreter_runs_and_claims_the_bundle(tmp_path):
     assert probe.returncode == 0, \
         f"the copied interpreter did not run: {probe.returncode} {probe.stderr}"
     assert probe.stdout.strip() == bundle.BUNDLE_ID
+
+
+# ---------------------------------------------------------------------------
+# The scheduled check
+# ---------------------------------------------------------------------------
+
+def test_a_schedule_of_nothing_valid_falls_back_to_the_default(supervisor):
+    """A calendar job with an empty interval list is a job that never fires,
+    and launchd gives no way to tell that from one that does. A typo must not
+    silently turn the schedule off."""
+    supervisor.settings.schedule = ["nope", "25:00", ""]
+    assert supervisor.schedule_times() == [(16, 0), (9, 0)]
+
+
+def test_one_bad_time_does_not_take_the_others_with_it(tmp_path):
+    s = DesktopSettings(path=tmp_path / "d.json")
+    s.update(schedule=["16:00", "banana", "09:30"])
+    assert s.schedule == ["16:00", "09:30"]
+
+
+def test_the_schedule_job_never_keeps_itself_alive(supervisor):
+    """Unlike the server this is a task that finishes. KeepAlive would restart
+    the scan the moment it completed, forever."""
+    spec = launchagent.schedule_plist(
+        supervisor.watch_command(), tmp_root := Path("/tmp"),
+        tmp_root / "w.log", [(16, 0)])
+    assert "KeepAlive" not in spec
+    assert spec["RunAtLoad"] is False
+    assert spec["StartCalendarInterval"] == [{"Hour": 16, "Minute": 0}]
+
+
+def test_the_scheduled_job_runs_watch_not_serve(supervisor):
+    assert supervisor.watch_command()[-2:] == ["watch", "--quiet"]
+
+
+def test_turning_scheduled_checks_off_removes_the_agent(supervisor, monkeypatch):
+    removed = []
+    monkeypatch.setattr(launchagent, "uninstall", removed.append)
+    supervisor.settings.scheduled_checks = False
+    supervisor.sync_schedule()
+    assert removed == [launchagent.SCHEDULE_LABEL]
+
+
+# ---------------------------------------------------------------------------
+# The alert feed behind the badge
+# ---------------------------------------------------------------------------
+
+def test_the_badge_ignores_informational_alerts(tmp_path):
+    """A badge that counts every alert sits at a non-zero number permanently,
+    which is the same as having no badge."""
+    from analyzer.alerts.store import AlertStore, Alert
+    from analyzer.desktop.alertfeed import AlertFeed
+
+    path = tmp_path / "alerts.json"
+    store = AlertStore(path)
+    store.add([Alert(kind="k", level="info", symbol=None, title="a", body=""),
+               Alert(kind="k", level="critical", symbol=None, title="b",
+                     body="", fingerprint="2")])
+    store.save()
+
+    feed = AlertFeed(path)
+    assert feed.refresh(now=0.0, force=True) is True
+    assert feed.badge == "1"
+
+
+def test_no_resolvable_profile_costs_the_badge_not_the_menu(tmp_path):
+    """With several accounts there is no default profile and the app cannot
+    ask. It must still draw a working menu."""
+    from analyzer.desktop.alertfeed import AlertFeed
+    feed = AlertFeed(tmp_path / "missing.json")
+    assert feed.refresh(now=0.0, force=True) is False
+    assert feed.badge == ""
+    assert feed.unread == 0

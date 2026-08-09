@@ -233,6 +233,7 @@ journal.db-*
 journal.db.migrated
 scans.db
 scans.db-*
+alerts.json
 positions.json
 *.db-wal
 *.db-shm
@@ -258,3 +259,6 @@ frontend/dist/
 frontend/tsconfig.tsbuildinfo
 # Built by `npm run build` — regenerate rather than track.
 analyzer/web/static/
+
+# Editor/agent workspace config — machine-specific, not part of the project.
+.claude/

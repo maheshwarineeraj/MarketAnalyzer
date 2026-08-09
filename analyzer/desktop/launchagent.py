@@ -24,6 +24,7 @@ from pathlib import Path
 AGENT_DIR = Path.home() / "Library" / "LaunchAgents"
 SERVER_LABEL = "com.marketanalyzer.server"
 APP_LABEL = "com.marketanalyzer.menubar"
+SCHEDULE_LABEL = "com.marketanalyzer.watch"
 
 #: `bootstrap` reports an already-bootstrapped job as 5.
 _ALREADY_LOADED = 5
@@ -59,6 +60,34 @@ def server_plist(program: list[str], workdir: Path, log: Path,
         "StandardOutPath": str(log),
         "StandardErrorPath": str(log),
         "ProcessType": "Interactive",
+        "EnvironmentVariables": {"PYTHONUNBUFFERED": "1"},
+    }
+
+
+def schedule_plist(program: list[str], workdir: Path, log: Path,
+                   times: list[tuple[int, int]]) -> dict:
+    """The job that runs `analyzer watch` on a calendar.
+
+    No KeepAlive: unlike the server this is a task that finishes, and telling
+    launchd to keep it alive would restart the scan the moment it completed,
+    forever.
+
+    `StartCalendarInterval` fires late rather than never — a Mac asleep at the
+    scheduled minute runs the job when it wakes, which is exactly the wanted
+    behaviour for an end-of-session check and the reason this is a calendar
+    job and not a timer.
+    """
+    return {
+        "Label": SCHEDULE_LABEL,
+        "ProgramArguments": program,
+        "WorkingDirectory": str(workdir),
+        "RunAtLoad": False,
+        "StartCalendarInterval": [{"Hour": h, "Minute": m} for h, m in times],
+        "StandardOutPath": str(log),
+        "StandardErrorPath": str(log),
+        # Background rather than Interactive: it should yield to whatever the
+        # user is actually doing, and a few extra minutes costs nothing.
+        "ProcessType": "Background",
         "EnvironmentVariables": {"PYTHONUNBUFFERED": "1"},
     }
 

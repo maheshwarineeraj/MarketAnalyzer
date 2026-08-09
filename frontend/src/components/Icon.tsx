@@ -7,7 +7,7 @@ export type IconName =
   | "scan" | "book" | "layers" | "filter" | "sliders" | "sparkle"
   | "logout" | "user" | "chevron" | "plus" | "trash" | "check" | "x"
   | "alert" | "info" | "sun" | "moon" | "play" | "refresh" | "close"
-  | "arrowRight" | "trendUp" | "trendDown" | "shield" | "clock";
+  | "arrowRight" | "trendUp" | "trendDown" | "shield" | "clock" | "bell";
 
 const P: Record<IconName, JSX.Element> = {
   scan: <><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></>,
@@ -35,6 +35,7 @@ const P: Record<IconName, JSX.Element> = {
   trendDown: <><path d="m3 7 6 6 4-4 8 8"/><path d="M17 17h4v-4"/></>,
   shield: <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/>,
   clock: <><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></>,
+  bell: <><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></>,
 };
 
 export function Icon({ name, size = 16, className }: Props) {

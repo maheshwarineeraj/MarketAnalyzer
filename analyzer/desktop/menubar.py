@@ -22,10 +22,13 @@ import objc
 import rumps
 
 from .. import __app_name__
+from ..alerts import notify as alert_notify
 from ..core.cli_context import data_root
 from . import icons, launchagent
+from .alertfeed import AlertFeed
 from .panel import ControlPanel, main_menu
-from .settings import CHILD, LAUNCHD, SERVER_LOG, SUPPORT_DIR, DesktopSettings
+from .settings import (APP_PID_PATH, CHILD, LAUNCHD, SERVER_LOG, SUPPORT_DIR,
+                       WATCH_LOG, DesktopSettings)
 from .supervisor import (FAILED, RUNNING, STARTING, STOPPED, STOPPING,
                          ServerSupervisor)
 
@@ -55,6 +58,8 @@ class AnalyzerMenuBar(rumps.App):
                          template=True, quit_button=None)
         self._reported = ""
         self._open_when_up = False
+        self.feed = AlertFeed()
+        self._ticks = 0.0
         self.panel = ControlPanel(self)
         self._build_menu()
         self.timer = rumps.Timer(self._on_tick, POLL_SECONDS)
@@ -74,6 +79,17 @@ class AnalyzerMenuBar(rumps.App):
         self.open_browser_item = rumps.MenuItem(
             "Open Dashboard on Start", self.on_toggle_open_browser)
         self.login_item = rumps.MenuItem("Open at Login", self.on_toggle_login)
+        self.schedule_item = rumps.MenuItem(
+            "Scheduled Checks", self.on_toggle_schedule)
+
+        self.alerts_item = rumps.MenuItem("No alerts")
+        self.alerts_item.set_callback(None)
+        self.check_now_item = rumps.MenuItem("Check Now", self.on_check_now)
+        self.mark_read_item = rumps.MenuItem("Mark Alerts Read",
+                                             self.on_mark_read)
+        # Rebuilt in place on every sync. rumps has no "replace this submenu",
+        # so the items are cleared and re-added rather than swapped.
+        self.alert_list_item = rumps.MenuItem("Recent Alerts")
 
         self.menu = [
             self.status_item,
@@ -81,15 +97,21 @@ class AnalyzerMenuBar(rumps.App):
             rumps.MenuItem("Control Panel…", self.on_panel, key=","),
             rumps.MenuItem("Open Dashboard", self.on_open, key="o"),
             None,
+            self.alerts_item,
+            self.alert_list_item,
+            self.check_now_item,
+            self.mark_read_item,
+            None,
             self.power_item,
             self.restart_item,
             None,
             self.port_item,
             ("Settings", [self.background_item, self.autostart_item,
-                          self.open_browser_item]),
+                          self.open_browser_item, self.schedule_item]),
             self.login_item,
             None,
             rumps.MenuItem("View Server Log", self.on_log),
+            rumps.MenuItem("View Check Log", self.on_watch_log),
             rumps.MenuItem("Reveal Data Folder", self.on_reveal),
             None,
             rumps.MenuItem(f"Quit {__app_name__}", self.on_quit, key="q"),
@@ -105,6 +127,10 @@ class AnalyzerMenuBar(rumps.App):
         is a server still holding the port after the app has gone.
         """
         self.supervisor.shutdown()
+        # Releasing this hands notification duty back to the scheduled job.
+        # Leaving a stale pid file behind would silence it for as long as some
+        # other process happened to hold the same pid.
+        alert_notify.release_pid_file(APP_PID_PATH)
 
     def wire_quit(self) -> None:
         """Logging out or restarting the Mac quits the app through Cocoa, not
@@ -115,6 +141,8 @@ class AnalyzerMenuBar(rumps.App):
 
     def run(self, **options):
         self.wire_quit()
+        alert_notify.claim_pid_file(APP_PID_PATH)
+        self.supervisor.sync_schedule()
         self.timer.start()
         if self.settings.autostart:
             self._open_when_up = self.settings.open_browser
@@ -132,11 +160,63 @@ class AnalyzerMenuBar(rumps.App):
         if after == RUNNING and before != RUNNING and self._open_when_up:
             self._open_when_up = False
             webbrowser.open(self.supervisor.url)
+        self._ticks += POLL_SECONDS
+        self._poll_alerts()
         self._sync()
         if after == FAILED and self.supervisor.error != self._reported:
             self._reported = self.supervisor.error
             rumps.alert(f"{__app_name__} could not start the server",
                         self.supervisor.error)
+
+    def _poll_alerts(self) -> None:
+        """Pick up anything a scheduled check wrote, and notify for it.
+
+        This app is the preferred notifier while it is running — a
+        notification is attributed to the bundle that posts it, and only this
+        process has the app's identity. `alerts.service` checks for the pid
+        file and stands down, which is what stops both of them posting the
+        same thing.
+        """
+        if not self.feed.refresh(self._ticks):
+            return
+        pending = [a for a in self.feed.pending_notification()
+                   if a.level in ("critical", "warning")]
+        if not pending:
+            return
+        if len(pending) == 1:
+            rumps.notification(__app_name__, pending[0].title,
+                               pending[0].body)
+        else:
+            rumps.notification(__app_name__, f"{len(pending)} new alerts",
+                               "; ".join(a.title for a in pending[:4]))
+        self.feed.mark_notified(pending)
+
+    def _sync_alerts(self) -> None:
+        unread = self.feed.unread
+        badge = self.feed.badge
+        self.title = f" {badge}" if badge else ""
+        self.alerts_item.title = (
+            f"{unread} unread alert{'s' if unread != 1 else ''}" if unread
+            else "No unread alerts")
+
+        # `MenuItem.clear()` goes straight to `self._menu.removeAllItems()`,
+        # and a MenuItem starts with `_menu = None` — the NSMenu is created
+        # lazily on the first add. Clearing a submenu nothing was ever added
+        # to therefore raises, which on the very first sync is every time.
+        # MenuItem is a dict subclass, so len() is safe before that point.
+        if len(self.alert_list_item):
+            self.alert_list_item.clear()
+        for a in self.feed.alerts:
+            mark = {"critical": "●", "warning": "▲"}.get(a.level, "·")
+            item = rumps.MenuItem(f"{mark}  {a.title}", self.on_open_alerts)
+            self.alert_list_item.add(item)
+        if not self.feed.alerts:
+            empty = rumps.MenuItem("Nothing yet")
+            empty.set_callback(None)
+            self.alert_list_item.add(empty)
+
+        self._enable(self.mark_read_item, unread > 0, self.on_mark_read)
+        self.schedule_item.state = self.settings.scheduled_checks
 
     def _sync(self) -> None:
         """Redraw every item from the current state. Cheap and idempotent."""
@@ -168,6 +248,7 @@ class AnalyzerMenuBar(rumps.App):
                      state == RUNNING and not adopted, self.on_restart)
         self._enable(self.port_item, not self.supervisor.busy, self.on_port)
 
+        self._sync_alerts()
         self.panel.sync()
 
     @staticmethod
@@ -242,6 +323,45 @@ class AnalyzerMenuBar(rumps.App):
     def on_toggle_show_panel(self, _sender) -> None:
         self.settings.update(show_panel=not self.settings.show_panel)
         self._sync()
+
+    def on_toggle_schedule(self, _sender) -> None:
+        self.settings.update(scheduled_checks=not self.settings.scheduled_checks)
+        self.supervisor.sync_schedule()
+        self._sync()
+
+    def on_check_now(self, _sender) -> None:
+        """Run `analyzer watch` without blocking the Cocoa loop.
+
+        A scan takes minutes. Waiting on it here would freeze the whole menu
+        bar, so this is fire-and-forget: the run writes to the alert file and
+        the next poll picks it up, exactly as a scheduled run does.
+        """
+        self.check_now_item.title = "Checking…"
+        self._enable(self.check_now_item, False, self.on_check_now)
+        subprocess.Popen(self.supervisor.watch_command(),
+                         cwd=str(self.supervisor.project_root),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        rumps.Timer(self._check_finished, 5.0).start()
+
+    def _check_finished(self, sender) -> None:
+        sender.stop()
+        self.check_now_item.title = "Check Now"
+        self._enable(self.check_now_item, True, self.on_check_now)
+        self.feed.refresh(self._ticks, force=True)
+        self._sync()
+
+    def on_mark_read(self, _sender) -> None:
+        self.feed.mark_all_read()
+        self._sync()
+
+    def on_open_alerts(self, _sender) -> None:
+        self.on_open(_sender)
+
+    def on_watch_log(self, _sender) -> None:
+        WATCH_LOG.parent.mkdir(parents=True, exist_ok=True)
+        WATCH_LOG.touch(exist_ok=True)
+        subprocess.run(["/usr/bin/open", "-a", "Console", str(WATCH_LOG)])
 
     def on_toggle_login(self, _sender) -> None:
         wanted = not self.settings.open_at_login

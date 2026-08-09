@@ -32,7 +32,8 @@ from pathlib import Path
 
 from ..core.config import PROJECT_ROOT
 from . import launchagent
-from .settings import LAUNCHD, PID_PATH, SERVER_LOG, DesktopSettings
+from .settings import (DEFAULT_SCHEDULE, LAUNCHD, PID_PATH, SERVER_LOG,
+                       WATCH_LOG, DesktopSettings, parse_time)
 
 STOPPED = "stopped"
 STARTING = "starting"
@@ -366,6 +367,43 @@ class ServerSupervisor:
             self.install_agent()
         else:
             launchagent.uninstall(launchagent.SERVER_LABEL)
+
+    # -- the scheduled check ----------------------------------------------
+
+    def watch_command(self) -> list[str]:
+        return [self.python, "-m", "analyzer", "watch", "--quiet"]
+
+    def schedule_times(self) -> list[tuple[int, int]]:
+        """The configured times, or the default when none survive validation.
+
+        Installing a calendar job with an empty interval list gives launchd a
+        job that never fires and no way to tell that from one that does.
+        """
+        parsed = [t for t in (parse_time(v) for v in self.settings.schedule)
+                  if t is not None]
+        return parsed or [t for t in (parse_time(v) for v in DEFAULT_SCHEDULE)
+                          if t is not None]
+
+    def install_schedule(self) -> Path:
+        spec = launchagent.schedule_plist(
+            self.watch_command(), self.project_root, WATCH_LOG,
+            self.schedule_times())
+        path = launchagent.write(spec)
+        # Rewriting the plist under a loaded job changes nothing until it is
+        # reloaded, so a changed time would take effect at the next login.
+        launchagent.bootout(launchagent.SCHEDULE_LABEL)
+        launchagent.bootstrap(launchagent.SCHEDULE_LABEL)
+        return path
+
+    def sync_schedule(self) -> None:
+        if self.settings.scheduled_checks:
+            self.install_schedule()
+        else:
+            launchagent.uninstall(launchagent.SCHEDULE_LABEL)
+
+    @property
+    def schedule_installed(self) -> bool:
+        return launchagent.is_loaded(launchagent.SCHEDULE_LABEL)
 
     # -- logs -------------------------------------------------------------
 

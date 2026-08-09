@@ -127,6 +127,10 @@ Other commands:
 | `analyzer journal list` | Every trade, open and closed |
 | `analyzer journal stats` | The analysis the framework prescribes |
 | `analyzer users list/add/passwd` | Manage accounts |
+| `analyzer watch` | The unprompted check — stops, exit triggers, and what a fresh scan turned up |
+| `analyzer alerts` | What those checks found |
+| `analyzer history diff` | What changed since the previous scan |
+| `analyzer history performance` | What the scanner's picks did next |
 | `analyzer clear-cache` | Drop cached prices and force a fresh pull |
 
 Global flags: `--user` and `--profile` select whose data to act on.
@@ -169,7 +173,11 @@ Solid while the server is up, dimmed while it is not.
 | **Start the server when this app opens** | On by default |
 | **Open the dashboard once the server is up** | On by default |
 | **Open at Login** | Launches the app itself at login |
+| **Scheduled Checks** | Run `analyzer watch` on a launchd calendar — see [Alerts](#alerts-and-the-check-that-runs-on-its-own) |
+| **Check Now** | Run it immediately; the badge updates when it finishes |
+| **Recent Alerts** | The last few, with a count beside the icon |
 | **Server log** | Tailed in the panel; **Open in Console** for the whole file |
+| **Check log** | Output from the scheduled runs |
 | **Reveal Data Folder** | Opens `data/` in Finder |
 
 **Two process models.** By default the server is a child of the menu bar app:
@@ -315,6 +323,74 @@ is noise, and under 20 any split is directional at best.
 
 With `journal.use_as_positions: true` (the default) open trades feed Layers 5A,
 5B and 5E directly and `positions.json` is ignored.
+
+## One check away
+
+The funnel is pass/fail, so a stock that missed on relative strength by 0.3
+points and one that missed by 30 are both simply eliminated. The first belongs
+on a watchlist; the second does not.
+
+A **near miss** is a name where exactly one failing check stands between it and
+a B-setup — verified by re-running the classification with that check treated
+as passing, not by counting failures, because the Layer 3 two-of-three rule and
+the soft-condition limit interact. Every scan lists them nearest first, with
+the reading now and what would clear it:
+
+```
+POWERINDIA  Relative strength   -0.59%   0.30   Stock must outperform Nifty over 63 sessions
+ALKEM       EMA band            -0.15%   0.31   Price must recover to the 20 EMA at ₹5,628.65
+HCLTECH     Price above 200 DMA  ₹1,356  0.57   Price must reclaim the 200 DMA at ₹1,372.19
+```
+
+The gap is the shortfall in units of **one ordinary session's move for that
+check**, which is the only way a gap in RS points and a gap in ADX points can
+be ordered against each other. A name at 0.30 is about a third of a normal
+session from clearing. MACD deliberately has no gap: its histogram is in price
+units, so the distance to zero scales with the share price and would sort the
+list by price rather than by closeness.
+
+Being one check away is common — roughly a third of the eliminated pile — so
+`near_miss.max_distance` cuts it to the genuinely close. **It relaxes nothing:**
+these stay eliminated, Layer 5 never sees them, and none is ever sized or
+ranked beside a real setup.
+
+Near misses are archived with each scan, which is what lets the next one say
+*this name was one check away and that check has now cleared*.
+
+## Alerts, and the check that runs on its own
+
+Everything else here answers a question when asked. That leaves one gap: a stop
+hit on Tuesday is seen on Thursday if Thursday is when you next look, and of
+everything this tool computes, that is the only one where being late costs
+money rather than opportunity.
+
+```bash
+analyzer watch          # review the book, scan, report what changed
+analyzer alerts         # what the last checks found
+```
+
+`watch` reviews every open position against the stop ladder and the five exit
+triggers, runs a scan, archives it, and compares it with the previous one. On
+macOS the desktop app can run it on a launchd calendar — **Scheduled Checks**
+in the menu, twice a day by default. Alerts show up in the menu bar with a
+badge, in the Watchlist view, and in Notification Centre.
+
+The level bar is deliberately high, because a channel's value is set by how
+often it is wrong — one that fires daily is muted within a week, and after that
+a real alert arrives looking exactly like the noise it is buried in.
+
+| Level | What earns it |
+| --- | --- |
+| **critical** | The framework says exit, or the stop is already behind price |
+| **warning** | Trim, tighten, or the regime turned |
+| **info** | A setup appeared, or a watchlist name upgraded — off by default |
+
+Nothing fires twice. An exit trigger does not un-fire, so an alert is keyed on
+what would have to change for it to be genuinely new: a stop that has ratcheted
+to a new level says so again, the same stop on the same position does not, and
+a stop already hit keeps one alert forever. New B-setups never alert at all —
+there are a handful most sessions. Nothing opportunistic fires while the regime
+forbids new entries.
 
 ## Scan history
 
@@ -635,6 +711,10 @@ analyzer/
     exits.py           stops, trails and the five exit triggers
     scanner.py         orchestration
     report.py          self-contained HTML
+  alerts/              what is worth interrupting for — not swing-specific
+    rules.py           turns a review and a scan diff into alerts
+    store.py           the alert log, and the dedupe behind it
+    notify.py          macOS notification delivery
   journal/             trade log — not swing-specific
     store.py           SQLite storage
     analytics.py       the analysis the framework prescribes

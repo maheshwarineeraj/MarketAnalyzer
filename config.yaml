@@ -417,3 +417,34 @@ near_miss:
   # Cap on how many are shown in the CLI and the report; the API returns all
   # of them within the distance above.
   limit: 25
+
+# ----------------------------------------------------------------------------
+# ALERTS
+#
+# Everything else here answers a question when asked. This is the one gap that
+# cannot close on its own: a stop hit on Tuesday is seen on Thursday if that is
+# when you next look, and of everything this tool computes, that is the only
+# one where being late costs money rather than opportunity.
+#
+# `analyzer watch` runs the check; the desktop app can install a launchd agent
+# that runs it on a schedule. Alerts are deduplicated, so running it twice in a
+# row produces nothing the second time.
+#
+# The level bar is deliberately high. A channel that fires every day is one you
+# stop reading within a week, and after that the real alert arrives looking
+# exactly like the noise it is buried in.
+# ----------------------------------------------------------------------------
+alerts:
+  enabled: true
+  # Which screen the scheduled scan runs. The position review does not use it.
+  screen: "nifty500"
+  review_positions: true
+  run_scan: true
+  notify: true
+  # critical — the framework says exit, or the stop is already behind price
+  # warning  — trim, tighten, or the regime turned
+  # info     — a setup appeared, or a watchlist name upgraded. Off by default:
+  #            a setup is still a setup after lunch, and pushing opportunities
+  #            is how a screening tool turns into something that makes you
+  #            trade more.
+  notify_levels: ["critical", "warning"]

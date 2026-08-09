@@ -11,6 +11,7 @@ import { Journal } from "./views/Journal";
 import { Screens, Settings } from "./views/Misc";
 import { Positions } from "./views/Positions";
 import { History } from "./views/History";
+import { Watchlist } from "./views/Watchlist";
 import { Learn } from "./views/Learn";
 
 type Theme = "light" | "dark";
@@ -170,6 +171,7 @@ export default function App() {
           {view === "journal" && <Journal />}
           {view === "positions" && <Positions />}
           {view === "history" && <History />}
+          {view === "watchlist" && <Watchlist />}
           {view === "screens" && <Screens onChanged={reloadScreens} />}
           {view === "learn" && <Learn />}
           {view === "settings" && active && (

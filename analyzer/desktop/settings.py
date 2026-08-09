@@ -24,7 +24,16 @@ SUPPORT_DIR = Path.home() / "Library" / "Application Support" / __app_name__
 LOG_DIR = Path.home() / "Library" / "Logs" / __app_name__
 SETTINGS_PATH = SUPPORT_DIR / "desktop.json"
 SERVER_LOG = LOG_DIR / "server.log"
+WATCH_LOG = LOG_DIR / "watch.log"
 PID_PATH = SUPPORT_DIR / "server.pid"
+#: Held while the menu bar app is running, so the scheduled job knows not to
+#: post a notification the app is about to post better. See `alerts.notify`.
+APP_PID_PATH = SUPPORT_DIR / "menubar.pid"
+
+#: Default schedule: shortly after the NSE close at 15:30 IST, and once in the
+#: morning before the open. Stored as local times — a Mac that travels keeps
+#: firing on the clock in front of the user, which is the one they think in.
+DEFAULT_SCHEDULE = ["16:00", "09:00"]
 
 #: The server is a child of the menu bar app; quitting the app stops it.
 CHILD = "child"
@@ -66,7 +75,29 @@ def _text(value: object, fallback: str) -> str:
     return value if isinstance(value, str) else fallback
 
 
-_COERCE = {"host": _host, "port": _port, "mode": _mode, "app_path": _text}
+def parse_time(value: str) -> tuple[int, int] | None:
+    """"HH:MM" to a launchd hour and minute, or None if it is not one.
+
+    A bad entry drops that time rather than the whole schedule: a typo in one
+    row should not silently cancel the others.
+    """
+    try:
+        hour, _, minute = str(value).partition(":")
+        h, m = int(hour), int(minute)
+    except (ValueError, AttributeError):
+        return None
+    return (h, m) if 0 <= h <= 23 and 0 <= m <= 59 else None
+
+
+def _schedule(value: object, fallback: list) -> list:
+    if not isinstance(value, list):
+        return fallback
+    kept = [str(v) for v in value if parse_time(v) is not None]
+    return kept
+
+
+_COERCE = {"host": _host, "port": _port, "mode": _mode, "app_path": _text,
+           "schedule": _schedule}
 
 
 @dataclass
@@ -85,6 +116,12 @@ class DesktopSettings:
     #: Bring up the control panel on launch. Worth turning off once the app
     #: opens at login, where a window every morning is just in the way.
     show_panel: bool = True
+    #: Run `analyzer watch` on a launchd calendar — the only thing in this app
+    #: that happens without being asked.
+    scheduled_checks: bool = False
+    #: Local times, "HH:MM". Empty falls back to DEFAULT_SCHEDULE rather than
+    #: installing a job that never fires.
+    schedule: list = field(default_factory=lambda: list(DEFAULT_SCHEDULE))
     #: Where `analyzer desktop install` put the bundle, so the login item can
     #: find it even when it was built somewhere other than ~/Applications.
     app_path: str = ""
