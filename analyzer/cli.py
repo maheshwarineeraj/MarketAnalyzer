@@ -1181,6 +1181,9 @@ def main(argv: list[str] | None = None) -> int:
     from .journal import cli as journal_cli
     journal_cli.register(sub, p)
 
+    from .ipo import cli as ipo_cli
+    ipo_cli.register(sub, p)
+
     args = p.parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.WARNING,

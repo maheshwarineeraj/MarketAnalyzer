@@ -387,6 +387,22 @@ input[type="checkbox"] { width: auto; }
 .s-PASS { color: var(--pass); } .s-PARTIAL { color: var(--warn); }
 .s-FAIL, .s-HARD_FAIL { color: var(--fail); }
 
+/* Chart patterns. Same rhythm as a check row, without the pass/fail column —
+   there is no verdict here to render. */
+.pat-row {
+  display: grid; grid-template-columns: 24px 1fr; gap: var(--s-3);
+  padding: 9px 0; border-top: 1px solid var(--line-soft); font-size: 12.5px;
+  align-items: start;
+}
+.pat-row:first-of-type { border-top: 0; }
+.pat-tf {
+  font-size: 10px; font-weight: 700; text-align: center; line-height: 17px;
+  border-radius: 5px; color: var(--ink-3); background: var(--line-soft);
+}
+.pat-tf--weekly { color: var(--accent); background: var(--accent-soft); }
+.pat-when { margin-left: auto; font-size: 11px; color: var(--ink-3);
+  white-space: nowrap; font-variant-numeric: tabular-nums; }
+
 .meter { height: 5px; border-radius: 3px; background: var(--line);
   overflow: hidden; margin-top: 5px; }
 .meter i { display: block; height: 100%; background: var(--accent);
@@ -656,3 +672,196 @@ input[type="checkbox"] { width: auto; }
   font-variant-numeric: tabular-nums;
 }
 .filter-toggles { display: flex; gap: 5px; margin-left: auto; flex-wrap: wrap; }
+
+/* ---------- chart figures (Learn → Reading a chart) ----------
+   Every colour is a token: these diagrams are read in both themes, and a
+   candle drawn in a hard-coded green vanishes into a dark surface. */
+.fig { width: 100%; max-width: 620px; height: auto; display: block;
+  margin: var(--s-3) auto 0; overflow: visible; }
+.anat { max-width: 440px; }
+.fig-bar .fig-wick, .fig-bar .fig-tick { stroke-width: 1.4; }
+.fig-bar.up .fig-wick, .fig-bar.up .fig-tick { stroke: var(--pass); }
+.fig-bar.down .fig-wick, .fig-bar.down .fig-tick { stroke: var(--fail); }
+.fig-bar.up .fig-body { fill: var(--pass); }
+.fig-bar.down .fig-body { fill: var(--fail); }
+.fig-bar.dim { opacity: 0.4; }
+.fig-vol.up { fill: var(--pass); opacity: 0.5; }
+.fig-vol.down { fill: var(--fail); opacity: 0.5; }
+.fig-vol.dim { opacity: 0.16; }
+.fig-line { fill: none; stroke: var(--accent); stroke-width: 2;
+  stroke-linejoin: round; stroke-linecap: round; }
+.fig-ma { fill: none; stroke: var(--accent); stroke-width: 1.6;
+  stroke-linejoin: round; opacity: 0.85; }
+.fig-ma-l, .fig-cap, .fig-guide-l {
+  font-size: 8.5px; fill: var(--ink-3); font-family: var(--font);
+  /* A halo in the surface colour, so a label that lands on a candle stays
+     readable without having to be placed somewhere it cannot collide. */
+  paint-order: stroke; stroke: var(--surface); stroke-width: 3px;
+  stroke-linejoin: round;
+}
+.fig-ma-l { fill: var(--accent); }
+.fig-guide line { stroke: var(--ink-3); stroke-width: 1; opacity: 0.5; }
+.fig-guide--accent line { stroke: var(--accent); opacity: 0.75; }
+.fig-guide--accent .fig-guide-l { fill: var(--accent); }
+.fig-guide--warn line { stroke: var(--warn); opacity: 0.75; }
+.fig-guide--warn .fig-guide-l { fill: var(--warn); }
+
+.anat .anat-l { font-size: 9px; fill: var(--ink-2); font-family: var(--font); }
+.anat .anat-cap { font-size: 9px; fill: var(--ink-3); font-family: var(--font); }
+.anat .anat-lead { stroke: var(--line); stroke-width: 1;
+  stroke-dasharray: 3 2; }
+.anat .anat-brace line { stroke: var(--ink-3); stroke-width: 1; opacity: 0.6; }
+
+.lede { margin: 0; font-size: 13.5px; line-height: 1.6; max-width: 74ch;
+  color: var(--ink-2); }
+
+/* A lesson: the words and the picture side by side as soon as both fit, and
+   stacked when they do not. auto-fit rather than a breakpoint, because what
+   decides this is the width of the card — which the sidebar, the window and
+   the zoom level all move independently.
+
+   Prose keeps a measure of its own. A wide window is better spent putting the
+   figure beside the sentence than on 160-character lines, which are harder to
+   read than the wrapping the extra width was meant to cure. */
+.lesson {
+  display: grid; gap: var(--s-4) var(--s-6); align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+}
+.lesson-txt { min-width: 0; max-width: 68ch; }
+.lesson-fig { min-width: 0; }
+.lesson-fig .plate-row { margin-top: 0; }
+.lesson .lede { max-width: none; }
+
+.plate-row {
+  display: grid; gap: var(--s-4); margin-top: var(--s-3);
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+}
+.plate { min-width: 0; }
+.plate--wide { min-width: 0; }
+.plate-t { font-size: 12px; font-weight: 620; color: var(--ink); }
+.plate-n { font-size: 11.5px; line-height: 1.5; color: var(--ink-3);
+  margin-top: var(--s-2); }
+.plate-b { font-size: 12.5px; line-height: 1.55; color: var(--ink-2);
+  margin: var(--s-3) 0 0; }
+.plate-use { font-size: 12px; line-height: 1.5; color: var(--ink-3);
+  margin-top: var(--s-2); border-left: 2px solid var(--accent-soft);
+  padding-left: var(--s-3); }
+.plate-use b { color: var(--ink-2); }
+
+.pat-gallery {
+  display: grid; gap: var(--s-3); margin-top: var(--s-4);
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+}
+.pat-card {
+  border: 1px solid var(--line); border-radius: var(--r-md);
+  padding: var(--s-3); background: var(--surface-2); min-width: 0;
+  width: 100%; text-align: left; font: inherit; color: inherit;
+  cursor: pointer; display: block;
+  transition: border-color var(--t-fast), background var(--t-fast),
+              transform var(--t-fast);
+}
+.pat-card:hover {
+  border-color: var(--accent); background: var(--surface);
+  transform: translateY(-1px);
+}
+.pat-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pat-card-more { margin-left: auto; color: var(--ink-3); display: grid;
+  place-items: center; transform: rotate(-90deg); }
+.pat-card:hover .pat-card-more { color: var(--accent); }
+.pat-card-cta {
+  display: block; margin-top: var(--s-3); font-size: 11px; font-weight: 600;
+  color: var(--accent); opacity: 0.85;
+}
+.pat-detail {
+  display: grid; gap: var(--s-4); align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+}
+.pat-detail h4 { font-size: 11px; letter-spacing: 0.05em;
+  text-transform: uppercase; color: var(--ink-3); }
+.pat-detail .fig { margin-top: 0; }
+.pat-card-h { display: flex; align-items: center; gap: var(--s-2);
+  flex-wrap: wrap; }
+.pat-card-n { font-size: 12.5px; font-weight: 640; }
+.pat-card-w { font-size: 12px; line-height: 1.5; color: var(--ink-2);
+  margin: var(--s-3) 0 0; }
+.pat-card-k { font-size: 11.5px; color: var(--ink-3); margin-top: var(--s-2);
+  font-style: italic; }
+
+/* ==========================================================================
+   IPO Tracker
+   ========================================================================== */
+
+/* A check is the module's unit of explanation: an id, a verdict, and the
+   reading that produced it. The id column is fixed-width so a column of them
+   reads as a list of rules rather than as ragged prose. */
+.ipo-check {
+  display: grid; grid-template-columns: 48px 96px 1fr; gap: var(--s-3);
+  align-items: start; padding: var(--s-3) 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.ipo-check:last-child { border-bottom: 0; }
+.ipo-check-id {
+  font-family: var(--mono); font-size: 12px; font-weight: 640;
+  color: var(--ink-3); padding-top: 2px;
+}
+.ipo-check-name { font-size: 13px; font-weight: 570; }
+.ipo-check-detail {
+  font-size: 12px; color: var(--ink-3); margin-top: 2px; line-height: 1.45;
+}
+
+.ipo-split { justify-content: space-between; align-items: center; width: 100%; }
+
+/* The regime card carries the whole module's verdict, so it gets a colour the
+   rest of the page does not use. */
+.ipo-regime { border-left: 3px solid var(--line); }
+.ipo-regime.open { border-left-color: var(--pass); }
+.ipo-regime.shut { border-left-color: var(--fail); }
+.ipo-regime-checks { margin-top: var(--s-3); }
+.ipo-funnel { margin: var(--s-4) 0; }
+
+.ipo-state-meaning { font-size: 13px; color: var(--ink-2); }
+.ipo-detail h4, .ipo-facts h4 {
+  font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em;
+  color: var(--ink-3); margin: var(--s-5) 0 var(--s-2);
+}
+.ipo-reason {
+  display: inline-block; max-width: 46ch; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom;
+  color: var(--ink-3); font-size: 12px;
+}
+
+.ipo-score-points {
+  font-family: var(--mono); font-weight: 640; text-align: right;
+  width: 3em; font-variant-numeric: tabular-nums;
+}
+.ipo-score-detail { color: var(--ink-3); font-size: 12px; }
+
+/* A row inside a live blackout is the one thing on the page that should stop
+   the eye — it is the only state that forbids an entry outright. */
+.ipo-blackout { background: color-mix(in srgb, var(--fail) 8%, transparent); }
+
+.ipo-facts-grid {
+  display: grid; gap: var(--s-4); margin: var(--s-4) 0;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+}
+.ipo-facts-meta { font-size: 11px; color: var(--ink-3); margin-top: 3px; }
+/* Cells align at the TOP, not the bottom. These fields carry hints of
+   different lengths, and bottom-aligning made every label sit at a different
+   height. */
+.ipo-unlock-form {
+  display: grid; gap: var(--s-3); align-items: start; margin-top: var(--s-4);
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+.ipo-unlock-form input, .ipo-unlock-form select { width: 100%; }
+.ipo-facts-grid input { width: 100%; }
+
+.ipo-nudge-list {
+  display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-3);
+}
+.ipo-nudge {
+  display: flex; gap: var(--s-2); align-items: baseline;
+  padding: 5px 10px; border-radius: var(--r-md); cursor: pointer;
+  border: 1px solid var(--line); background: var(--surface-2);
+  font-size: 12px; transition: border-color var(--t-fast);
+}
+.ipo-nudge:hover { border-color: var(--accent); }

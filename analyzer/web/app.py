@@ -35,6 +35,12 @@ from ..history import compare as history_compare
 from ..history import service as history_service
 from ..history import analytics as history_analytics
 from ..journal import EXIT_REASONS, Journal, JournalError, Trade, analyse, from_scan
+from ..core.nsedata import NSEArchive
+from ..ipo import exits as ipo_exits
+from ..ipo import facts as ipo_facts
+from ..ipo import sources as ipo_sources
+from ..ipo.scanner import IPOScanner
+from ..ipo.store import ModuleStore as IPOModuleStore
 from ..swing import exits
 from ..swing import report as report_mod
 from ..swing.scanner import Scanner, open_book
@@ -48,6 +54,7 @@ log = logging.getLogger(__name__)
 app = FastAPI(title=__app_name__, version=__version__, docs_url="/api/docs")
 
 _scans: dict[str, dict[str, Any]] = {}
+_ipo_scans: dict[str, dict[str, Any]] = {}
 _lock = threading.Lock()
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -84,6 +91,24 @@ class Credentials(BaseModel):
 class PasswordChange(BaseModel):
     current_password: str
     new_password: str
+
+
+class IPOScanIn(BaseModel):
+    no_cache: bool = False
+
+
+class IPOFactsIn(BaseModel):
+    values: dict[str, Any] = Field(default_factory=dict)
+    as_of: str | None = None
+
+
+class IPOUnlockIn(BaseModel):
+    event_type: str
+    unlock_date: str
+    released_shares: float | None = None
+    pct_of_equity: float | None = None
+    holder_count: int | None = None
+    source: str = "RHP"
 
 
 class ProfileIn(BaseModel):
@@ -501,6 +526,29 @@ def api_regime(ctx: ProfileContext = Depends(current_context)) -> dict:
         raise HTTPException(503, f"Could not evaluate the market regime: {exc}")
 
 
+@app.get("/api/patterns")
+def api_patterns(ctx: ProfileContext = Depends(current_context)) -> dict:
+    """The chart patterns this profile reports, with what each one means.
+
+    Served from the detector's own definitions for the same reason /api/simulate
+    runs the real evaluator: a lesson kept beside the engine cannot teach what
+    the engine used to do.
+    """
+    from ..core.patterns import DEFAULTS, catalogue
+    pcfg = ctx.config.get("patterns") or {}
+    look = {**DEFAULTS["lookback"], **(pcfg.get("lookback") or {})}
+    return {
+        "enabled": bool(pcfg.get("enabled", True)),
+        "timeframes": pcfg.get("timeframes", DEFAULTS["timeframes"]),
+        # How far back a shape is still reported, which is the difference
+        # between "this printed today" and "this printed and has since been
+        # overtaken" — the detail screen states the bar, the lesson states the
+        # window.
+        "lookback": look,
+        "patterns": catalogue(ctx.config),
+    }
+
+
 @app.get("/api/positions")
 def api_positions(ctx: ProfileContext = Depends(current_context)) -> dict:
     sectors = Universe(ctx.config).sector_map()
@@ -835,6 +883,165 @@ def api_journal_stats(ctx: ProfileContext = Depends(current_context)) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# IPO Tracker
+#
+# The scan runs on a worker thread like the swing scan, and for the same
+# reason: two hundred symbols plus seventy daily NSE files is not a request to
+# hold open. Results are kept per user under their own id space.
+# ---------------------------------------------------------------------------
+
+def _run_ipo_scan(scan_id: str, no_cache: bool, ctx: ProfileContext) -> None:
+    def progress(stage: str, done: int = 0, total: int = 0,
+                 funnel: dict | None = None) -> None:
+        with _lock:
+            s = _ipo_scans.get(scan_id)
+            if s:
+                s.update(stage=stage, done=done, total=total)
+                if funnel:
+                    s["funnel"] = funnel
+
+    try:
+        result = IPOScanner(ctx.config).scan(ctx=ctx, use_cache=not no_cache,
+                                             progress=progress)
+        with _lock:
+            _ipo_scans[scan_id].update(
+                status="done", stage="Done", result=result.to_dict(),
+                finished=datetime.now().isoformat(timespec="seconds"))
+    except Exception as exc:
+        log.exception("IPO scan failed")
+        with _lock:
+            _ipo_scans[scan_id].update(status="error", stage="Failed",
+                                       error=str(exc),
+                                       trace=traceback.format_exc())
+
+
+def _owned_ipo_scan(scan_id: str, user: User) -> dict:
+    with _lock:
+        s = _ipo_scans.get(scan_id)
+    if s is None or s.get("user_id") != user.id:
+        raise HTTPException(404, "No such scan")
+    return s
+
+
+@app.post("/api/ipo/scan")
+def api_ipo_scan(body: IPOScanIn, user: User = Depends(current_user),
+                 ctx: ProfileContext = Depends(current_context)) -> dict:
+    scan_id = uuid.uuid4().hex[:12]
+    with _lock:
+        _ipo_scans[scan_id] = {
+            "id": scan_id, "user_id": user.id, "profile_id": ctx.profile_id,
+            "status": "running", "stage": "Starting", "done": 0, "total": 0,
+            "funnel": {},
+            "started": datetime.now().isoformat(timespec="seconds"),
+        }
+    threading.Thread(target=_run_ipo_scan, daemon=True,
+                     args=(scan_id, body.no_cache, ctx)).start()
+    return {"scan_id": scan_id}
+
+
+@app.get("/api/ipo/scan/{scan_id}")
+def api_ipo_scan_status(scan_id: str, user: User = Depends(current_user)) -> dict:
+    s = _owned_ipo_scan(scan_id, user)
+    return _jsonable({k: v for k, v in s.items()
+                      if k not in ("result", "trace", "user_id")})
+
+
+@app.get("/api/ipo/scan/{scan_id}/result")
+def api_ipo_scan_result(scan_id: str,
+                        user: User = Depends(current_user)) -> JSONResponse:
+    s = _owned_ipo_scan(scan_id, user)
+    if s["status"] != "done":
+        raise HTTPException(409, f"Scan is {s['status']}")
+    return JSONResponse(_jsonable(s["result"]))
+
+
+def _ipo_facts_payload(store, symbol: str, **extra: Any) -> dict:
+    """One shape for every facts response.
+
+    The editor replaces its whole state from whatever a call returns, so a
+    response that omitted `form` or `event_types` blanked the entry fields and
+    emptied the unlock dropdown — the save appeared to work and the form
+    vanished. Every route that can be the source of that state returns the
+    same payload.
+    """
+    sym = symbol.upper()
+    return _jsonable({
+        **store.load([sym])[sym].to_dict(),
+        "form": ipo_facts.entry_form(),
+        "event_types": [{"value": t, "label": ipo_facts.EVENT_LABELS[t]}
+                        for t in ipo_facts.EVENT_TYPES],
+        **extra,
+    })
+
+
+@app.get("/api/ipo/facts/{symbol}")
+def api_ipo_facts(symbol: str,
+                  ctx: ProfileContext = Depends(current_context)) -> dict:
+    return _ipo_facts_payload(ipo_facts.FactsStore(ctx.ipo_facts_path), symbol)
+
+
+@app.put("/api/ipo/facts/{symbol}")
+def api_ipo_save_facts(symbol: str, body: IPOFactsIn,
+                       ctx: ProfileContext = Depends(current_context)) -> dict:
+    store = ipo_facts.FactsStore(ctx.ipo_facts_path)
+    written = ipo_sources.record_manual(store, symbol.upper(), body.values,
+                                        as_of=body.as_of)
+    return _ipo_facts_payload(store, symbol, written=written)
+
+
+@app.post("/api/ipo/facts/{symbol}/fetch")
+def api_ipo_fetch_facts(symbol: str,
+                        ctx: ProfileContext = Depends(current_context)) -> dict:
+    """Pull what the public IPO sites state. Never overwrites manual entry."""
+    store = ipo_facts.FactsStore(ctx.ipo_facts_path)
+    sym = symbol.upper()
+    listing = next((l for l in NSEArchive(ctx.config).listings()
+                    if l.symbol == sym), None)
+    res = ipo_sources.refresh(store, sym, listing.name if listing else sym,
+                              ctx.config)
+    return _ipo_facts_payload(store, sym, found=res.found, errors=res.errors,
+                              source=res.source)
+
+
+@app.post("/api/ipo/unlocks/{symbol}")
+def api_ipo_add_unlock(symbol: str, body: IPOUnlockIn,
+                       ctx: ProfileContext = Depends(current_context)) -> dict:
+    store = ipo_facts.FactsStore(ctx.ipo_facts_path)
+    try:
+        store.put_unlock(ipo_facts.UnlockEvent(
+            symbol=symbol.upper(), event_type=body.event_type,
+            unlock_date=date.fromisoformat(body.unlock_date),
+            released_shares=body.released_shares, pct_of_equity=body.pct_of_equity,
+            holder_count=body.holder_count, source=body.source, computed=False))
+    except (ipo_facts.FactsError, ValueError) as exc:
+        raise HTTPException(400, str(exc))
+    return _ipo_facts_payload(store, symbol)
+
+
+@app.delete("/api/ipo/unlocks/{event_id}")
+def api_ipo_delete_unlock(event_id: int,
+                          ctx: ProfileContext = Depends(current_context)) -> dict:
+    ipo_facts.FactsStore(ctx.ipo_facts_path).delete_unlock(event_id)
+    return {"ok": True}
+
+
+@app.get("/api/ipo/trades")
+def api_ipo_trades(mode: str = "shadow", limit: int = 200,
+                   ctx: ProfileContext = Depends(current_context)) -> dict:
+    store = IPOModuleStore(ctx.ipo_trades_path)
+    return _jsonable({
+        "summary": store.summary(mode),
+        "trades": [t.to_dict() for t in store.all_trades(limit)],
+        "kill_switches": {
+            k: v.to_dict() for k, v in ipo_exits.evaluate_kill_switches(
+                [t.to_dict() for t in store.closed_trades(mode)],
+                ctx.config).items()},
+        "benchmark": ipo_exits.benchmark_test(
+            [t.to_dict() for t in store.closed_trades(mode)], ctx.config),
+    })
+
+
+# ---------------------------------------------------------------------------
 # Module registry — what the shell renders in its navigation.
 #
 # A new analysis module needs one entry here plus its own view; the shell,
@@ -860,10 +1067,14 @@ MODULES = [
      "description": "What every term means, and how the rules fit together"},
 ]
 
-PLANNED_MODULES = [
-    {"id": "ipo", "label": "IPO Tracker", "icon": "sparkle", "group": "Coming",
-     "description": "Recent listings have no 200 DMA, so they need their own rules"},
-]
+if (base_config().get("ipo", {}) or {}).get("enabled", False):
+    MODULES.insert(1, {
+        "id": "ipo", "label": "IPO Tracker", "icon": "sparkle",
+        "group": "Analyse",
+        "description": "Listings under 200 sessions old, on their own rules",
+    })
+
+PLANNED_MODULES: list[dict] = []
 
 
 # ---------------------------------------------------------------------------

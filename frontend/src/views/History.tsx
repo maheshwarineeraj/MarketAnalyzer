@@ -226,13 +226,15 @@ function SetupTable({ setups }: { setups: ArchivedSetup[] }) {
     { key: "quality_score", label: "Quality", num: true,
       sort: (r) => r.quality_score ?? 0,
       render: (r) => r.quality_score ?? "—" },
-    { key: "rs", label: "RS", num: true, sort: (r) => r.rs ?? 0,
+    { key: "rs", label: "RS %", num: true, sort: (r) => r.rs ?? 0,
       render: (r) => pct(r.rs, 1) },
     { key: "reference_price", label: "Close", num: true,
       sort: (r) => r.reference_price,
       render: (r) => "₹" + r.reference_price.toFixed(2) },
     ...horizons.map((h): Column<ArchivedSetup> => ({
       key: `h${h}`, label: `+${h}d`, num: true,
+      help: `Percentage move ${h} sessions after the scan bar's close, with the `
+          + "stop that scan proposed. A flag means the stop was touched first.",
       sort: (r) => r.marks[String(h)]?.ret_pct ?? -999,
       render: (r) => {
         const m = r.marks[String(h)];
@@ -294,10 +296,14 @@ function Changes() {
           <div className="sub">{d.current.screen_label}</div>
         </div>
         <div className="grid">
-          <Stat label="New" value={d.new.length} tone="pass" />
-          <Stat label="Dropped out" value={d.dropped.length} tone="fail" />
-          <Stat label="Held" value={held.length} />
-          <Stat label="Upgraded B → A" value={d.upgraded.length} tone="pass" />
+          <Stat label="New" value={d.new.length} tone="pass"
+                help="Names that qualified in this scan and not the one before." />
+          <Stat label="Dropped out" value={d.dropped.length} tone="fail"
+                help="Names that qualified in the previous scan and no longer do." />
+          <Stat label="Held" value={held.length}
+                help="Qualified in both scans at the same grade." />
+          <Stat label="Upgraded B → A" value={d.upgraded.length} tone="pass"
+                help="Cleared their last failing check since the previous scan — invisible in either scan on its own." />
         </div>
       </Card>
 
@@ -332,6 +338,7 @@ function DiffList({ title, rows, tone, note }: {
       render: (r) => r.rank_change == null ? <span className="muted">—</span>
         : signed(r.rank_change, 0) },
     { key: "price_change_pct", label: "Price", num: true,
+      help: "Move in the close between the two scans.",
       sort: (r) => r.price_change_pct ?? 0,
       render: (r) => pct(r.price_change_pct) },
   ];
@@ -476,10 +483,10 @@ function Performance() {
                   <table className="tbl">
                     <thead>
                       <tr>
-                        <th>Mode</th>
-                        <th className="num">Top 10</th>
-                        <th className="num">Beyond 30</th>
-                        <th className="num">Spread</th>
+                        <th><Term>Mode</Term></th>
+                        <th className="num"><Term>Top 10</Term></th>
+                        <th className="num"><Term>Beyond 30</Term></th>
+                        <th className="num"><Term>Spread</Term></th>
                         <th className="num"><Term>N</Term></th>
                       </tr>
                     </thead>
@@ -556,11 +563,11 @@ function StatTable({ title, rows, note }: {
             <tr>
               <th></th>
               <th className="num"><Term>N</Term></th>
-              <th className="num">Up</th>
-              <th className="num">Avg</th>
-              <th className="num">Median</th>
-              <th className="num">Avg R</th>
-              <th className="num">Stopped</th>
+              <th className="num"><Term>Up</Term></th>
+              <th className="num"><Term>Avg</Term></th>
+              <th className="num"><Term>Median</Term></th>
+              <th className="num"><Term>Avg R</Term></th>
+              <th className="num"><Term>Stopped</Term></th>
             </tr>
           </thead>
           <tbody>
@@ -614,11 +621,12 @@ function Leaders({ best, worst }: {
         <table className="tbl">
           <thead>
             <tr>
-              <th>Symbol</th><th>Set</th><th>Scan date</th>
-              <th className="num">Return</th>
-              <th className="num">R</th>
-              <th className="num">MFE</th>
-              <th className="num">MAE</th>
+              <th><Term>Symbol</Term></th><th><Term>Set</Term></th>
+              <th><Term>Scan date</Term></th>
+              <th className="num"><Term>Return</Term></th>
+              <th className="num"><Term>R</Term></th>
+              <th className="num"><Term>MFE</Term></th>
+              <th className="num"><Term>MAE</Term></th>
             </tr>
           </thead>
           <tbody>

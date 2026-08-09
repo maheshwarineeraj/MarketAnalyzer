@@ -4,7 +4,7 @@ import {
 } from "../lib/api";
 import {
   Badge, Button, Card, DataTable, Empty, Field, Modal, Note, Spinner, Stat,
-  type Column,
+  Term, type Column,
 } from "../components/ui";
 
 const inr = (n: number | null | undefined) =>
@@ -50,6 +50,7 @@ export function Positions() {
     { key: "quantity", label: "Qty", num: true, sort: (r) => r.quantity,
       render: (r) => r.quantity },
     { key: "entry_price", label: "Entry", num: true, sort: (r) => r.entry_price,
+      help: "Your fill. 1R and every stop milestone are measured from this.",
       render: (r) => inr2(r.entry_price) },
     { key: "last_close", label: "Last", num: true, sort: (r) => r.last_close,
       render: (r) => inr2(r.last_close) },
@@ -62,7 +63,7 @@ export function Positions() {
       render: (r) => `${r.stop.mfe_atr.toFixed(1)}×` },
     { key: "stop", label: "Stop", num: true, sort: (r) => r.stop.price,
       render: (r) => inr2(r.stop.price) },
-    { key: "stage", label: "Stage", sort: (r) => r.stop.stage,
+    { key: "stage", label: "Stop stage", sort: (r) => r.stop.stage,
       render: (r) => <Badge tone={STAGE_TONE[r.stop.stage]} soft>
         {r.stop.stage}</Badge> },
     { key: "action", label: "Do", sort: (r) => r.action,
@@ -185,7 +186,8 @@ function StopLadder({ r }: { r: PositionReview }) {
     <div className="tbl-wrap">
       <table className="tbl">
         <thead>
-          <tr><th>Rung</th><th>Rule</th><th className="num">Level</th><th></th></tr>
+          <tr><th><Term>Rung</Term></th><th>Rule</th>
+              <th className="num"><Term>Level</Term></th><th></th></tr>
         </thead>
         <tbody>
           {rungs.map(([name, rule, level, reached]) => (
@@ -209,7 +211,9 @@ function TriggerList({ triggers }: { triggers: ExitTrigger[] }) {
     <div className="tbl-wrap">
       <table className="tbl">
         <thead>
-          <tr><th></th><th>Trigger</th><th>Value</th><th>Reading</th></tr>
+          <tr><th></th>
+              <th><Term help="One of the five conditions the framework exits on. All five are listed every time, fired or not, so a quiet one is visibly quiet rather than absent.">Trigger</Term></th>
+              <th>Value</th><th>Reading</th></tr>
         </thead>
         <tbody>
           {triggers.map((t) => (
@@ -269,7 +273,8 @@ function PositionDetail({ review: r, onClose, onClosed }: {
       {r.warnings.map((w) => <Note key={w}>{w}</Note>)}
 
       <div className="grid">
-        <Stat label="Entry" value={inr2(r.entry_price)} sub={r.entry_date} />
+        <Stat label="Entry" value={inr2(r.entry_price)} sub={r.entry_date}
+              help="Your fill. 1R and every stop milestone are measured from this." />
         <Stat label="Last close" value={inr2(r.last_close)} sub={r.as_of} />
         <Stat label="Quantity" value={r.quantity} />
         <Stat label="Open P&L" value={inr(r.open_pnl)}

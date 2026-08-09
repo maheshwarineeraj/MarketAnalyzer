@@ -4,9 +4,9 @@ import {
   type SettingsField, type SettingsPayload,
 } from "../lib/api";
 import {
-  Badge, Button, Card, DataTable, Field, Modal, Note, Spinner,
+  Badge, Button, Card, DataTable, Field, Modal, Note, Spinner, Term,
 } from "../components/ui";
-import { settingHelp } from "../lib/settingsHelp";
+import { groupHelp, settingHelp } from "../lib/settingsHelp";
 
 export function Screens({ onChanged }: { onChanged: () => void }) {
   const [screens, setScreens] = useState<ScreenDef[] | null>(null);
@@ -53,6 +53,7 @@ export function Screens({ onChanged }: { onChanged: () => void }) {
                          { key: "source", label: "Source", sort: (r) => r.source,
                            render: (r) => <Badge tone="neutral">{r.source}</Badge> },
                          { key: "universe", label: "Universe",
+                           help: "What the screen resolves to before any filter runs — an NSE index, which follows its constituent list, or a fixed count of symbols.",
                            render: (r) => r.source === "index" ? r.index
                              : `${r.symbols.length} symbols` },
                          { key: "description", label: "Description",
@@ -281,7 +282,8 @@ export function Settings({ profile, onProfilesChanged }: {
         {data.schema.map((g) => (
           <Card key={g.group}>
             <div className="card-h"><h3 style={{ textTransform: "capitalize" }}>
-              {g.group.replace(/_/g, " ")}</h3></div>
+              <Term help={groupHelp(g.group)}>
+                {g.group.replace(/_/g, " ")}</Term></h3></div>
             <div className="grid" style={{
               gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))" }}>
               {g.fields.map((f) => (
@@ -362,7 +364,10 @@ function ProfileManager({ profile, onChanged }: {
       {error && <Note tone="fail">{error}</Note>}
       <div className="tbl-wrap">
         <table className="tbl">
-          <thead><tr><th>Profile</th><th>Id</th><th>Created</th><th></th></tr></thead>
+          <thead><tr>
+            <th><Term help="A separate book: its own settings, journal, positions, screens and scan archive. Nothing crosses between them.">Profile</Term></th>
+            <th><Term help="What the --profile flag takes on the command line.">Id</Term></th>
+            <th>Created</th><th></th></tr></thead>
           <tbody>
             {profiles.map((p) => (
               <tr key={p.id}>
@@ -383,12 +388,15 @@ function ProfileManager({ profile, onChanged }: {
       </div>
       <div className="row" style={{ marginTop: 14 }}>
         <div style={{ width: 180 }}>
-          <Field label="New profile id"><input value={slug}
+          <Field label="New profile id"
+                 help="Lowercase, no spaces. Names the data directory and is what --profile takes.">
+            <input value={slug}
             onChange={(e) => setSlug(e.target.value)} placeholder="aggressive" />
           </Field>
         </div>
         <div style={{ width: 200 }}>
-          <Field label="Label"><input value={label}
+          <Field label="Label" help="Display name for the profile switcher.">
+            <input value={label}
             onChange={(e) => setLabel(e.target.value)} placeholder="Aggressive" />
           </Field>
         </div>

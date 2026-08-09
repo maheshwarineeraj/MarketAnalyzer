@@ -419,6 +419,116 @@ near_miss:
   limit: 25
 
 # ----------------------------------------------------------------------------
+# CHART PATTERNS — description, never a decision
+#
+# Candle and range shapes on the daily and weekly bars: engulfings, hammers,
+# inside bars, breakouts. They are shown on a stock's detail screen and appear
+# nowhere else. Nothing here reaches a check, the quality score, the ranking or
+# Layer 5, and that is deliberate — these are the conventional definitions, not
+# thresholds measured against outcomes the way the framework's are, and an
+# uncalibrated signal that nudged a grade is precisely what the funnel exists
+# to keep out.
+#
+# Bullish shapes only. A bearish pattern on a name that has already passed six
+# layers of trend and momentum checks is a contradiction the screen has no
+# honest way to resolve.
+# ----------------------------------------------------------------------------
+patterns:
+  enabled: true
+  timeframes: ["daily", "weekly"]
+
+  # How far back a pattern still describes the present. Beyond this the bars
+  # that formed it have been overtaken by the ones since.
+  lookback:
+    daily: 5
+    weekly: 3
+
+  # Ceiling on how many are shown at once. A stock in a coil prints several
+  # overlapping shapes, and a list of ten is read as none.
+  max_reported: 8
+
+  # Pattern ids to switch off entirely, e.g. ["narrow_range", "bullish_harami"].
+  disabled: []
+
+  # A body worth the name, as a share of the bar's range. Without a floor,
+  # every doji beside a green bar reads as an engulfing.
+  min_body_pct: 0.25
+  # An engulfing body must be at least this multiple of the body it covers.
+  engulf_min_body_ratio: 1.0
+
+  # Hammer geometry: a long lower shadow, almost no upper one, and a close
+  # near the high. The context test — the bar's low being the lowest of the
+  # recent stretch — is what separates a hammer from an ordinary wide bar,
+  # since the shape only means anything at a low.
+  hammer_wick_ratio: 2.0          # lower shadow vs the body
+  hammer_lower_min_pct: 0.5       # lower shadow as a share of the range
+  hammer_upper_max_pct: 0.15      # upper shadow as a share of the range
+  hammer_close_top_pct: 0.35      # close within the top third of the range
+  hammer_context_bars: 5
+
+  star_small_body_ratio: 0.5      # the star's body vs the decline it follows
+  soldier_close_top_pct: 0.4      # each soldier closes in the top 40%
+
+  # Breakout reference windows, per timeframe.
+  breakout_lookback:
+    daily: 20
+    weekly: 12
+  new_high_lookback:
+    daily: 252                    # a year of sessions
+    weekly: 52
+
+  narrow_range_bars: 7
+
+  # -- base structures --------------------------------------------------
+  #
+  # Double and triple bottoms, inverse head and shoulders, cup and handle.
+  # These are not shapes made of one bar's four prices: they span weeks or
+  # months, they are built from turning points, and none of them exists until
+  # a specific level is cleared. Each is reported on the bar whose close
+  # CROSSES that level and not on the ones that follow — a structure is one
+  # event, and a base that broke out a month ago is history.
+  #
+  # Measured on a live Nifty 200 with these settings: cup and handle 7% of
+  # names, double bottom 6.5% (weekly), triple bottom 4%, inverse head and
+  # shoulders 1%. Loosen the tolerances and the first two climb fast, because
+  # two lows near each other is the most common thing on any chart.
+  base_pivot_bars:                # bars either side that make a turning point
+    daily: 5
+    weekly: 2
+  base_min_bars:                  # a structure shorter than this is noise
+    daily: 20
+    weekly: 6
+  base_max_bars:                  # and one longer than this is history
+    daily: 160
+    weekly: 40
+  base_low_tolerance_pct: 4.0     # how equal two bottoms have to be
+  base_min_rise_pct: 8.0          # the peak between them, above the floor
+  head_min_pct: 3.0               # inverse H&S: head below both shoulders
+  shoulder_tolerance_pct: 8.0     # and the shoulders near each other
+
+  # The cup is the most interpreted shape here — roundness is a judgement,
+  # and this is a crude proxy for it: the low sits near the middle of the
+  # structure, and the structure is long enough not to be a V.
+  cup_min_bars:
+    daily: 30
+    weekly: 8
+  cup_min_depth_pct: 12.0
+  cup_max_depth_pct: 50.0
+  cup_rim_tolerance_pct: 5.0      # how close the right side returns to the rim
+  cup_symmetry: 0.35              # low's distance from centre, as a share of width
+  handle_max_bars:
+    daily: 25
+    weekly: 6
+  handle_max_depth_ratio: 0.4     # the handle, against the cup's own depth
+
+  # Volume is reported alongside a pattern, never required for it — the
+  # framework already has a volume check with its own threshold, and a second
+  # opinion on a settled question is not information.
+  volume_avg_period: 20
+  volume_confirm_mult: 1.2
+  volume_weak_mult: 0.8
+
+# ----------------------------------------------------------------------------
 # ALERTS
 #
 # Everything else here answers a question when asked. This is the one gap that
@@ -448,3 +558,257 @@ alerts:
   #            is how a screening tool turns into something that makes you
   #            trade more.
   notify_levels: ["critical", "warning"]
+
+# ============================================================================
+# IPO TRACKER — the Recently-Listed Breakout module
+#
+# A separate rule set for listings under 200 sessions old, where the swing
+# framework's moving averages do not yet exist. Rule ids (R101, R303, R605 …)
+# are the specification's own, so a reading of the document and a reading of
+# this file can be checked against each other.
+#
+# The module trades a cohort with a poor documented base rate and its entry
+# rules have not been validated on this data. `mode: shadow` is what keeps
+# that honest — see below.
+# ============================================================================
+ipo:
+  enabled: true
+
+  # shadow — signals are recorded, marked forward and shown as "would have
+  #          triggered". Nothing reaches the journal or the open book.
+  # live   — signals are sized and offered for entry like any other setup.
+  #
+  # The specification's own backtest protocol cannot run on free data: it needs
+  # delisted names, point-in-time shareholding and six years of unlock
+  # calendars. Shadow mode is the substitute — it accumulates the forward
+  # evidence that would otherwise have to be assumed. Switch to live when the
+  # record justifies it, not before.
+  mode: shadow
+
+  universe:
+    # Calendar days back to consider. 200 sessions is roughly 290 calendar
+    # days; the margin covers holidays and a halted symbol.
+    max_listing_age_days: 330
+    # Bhavcopy sessions to pull for the liquidity median and delivery trend.
+    # Each is one cached file that never changes, so this is a one-time cost.
+    history_sessions: 70
+
+  # Which tiers may produce a signal at all.
+  #
+  # Tier B is off by default. It may only enter in EARLY (sessions 12-24), and
+  # R203 forces it to de-risk before the ~session-26 anchor unlock, so every
+  # Tier B trade has a two-to-fifteen session ceiling to reach a 2R target at
+  # quarter size with at most one open at a time. Its own kill switches need
+  # ten closed trades to evaluate, which at that throughput is years. Set true
+  # to run it as specified.
+  tiers:
+    A: true
+    B: false
+
+  # ---- TUNABLE (the specification's budget of 10) -------------------------
+  tunable:
+    base_min_sessions:            15      # R301
+    base_max_depth_pct:           25.0    # R302
+    atr_contraction_ratio:        0.60    # R303
+    volume_dryup_ratio:           0.70    # R304
+    breakout_volume_mult_tierA:   1.80    # R401
+    breakout_volume_mult_tierB:   2.50    # R402
+    stop_atr_mult:                1.50    # R502
+    time_stop_sessions:           25      # R603
+    target1_r_multiple:           2.0     # R604
+    cohort_health_healthy_pct:    60.0    # R002
+
+  # ---- FROZEN (not to be swept) -------------------------------------------
+  frozen:
+    early_state_start:            12
+    mature_state_start:           25
+    late_state_start:             126
+    graduated_state_start:        201
+    min_traded_value_cr:          15.0
+    min_free_float_pct:           12.0
+    max_listing_discount_pct:     10.0
+    max_promoter_pledge_pct:      15.0
+    price_band_reject_at_or_below: 10.0
+    unlock_blackout_pre_sessions: 7
+    unlock_blackout_post_sessions: 3
+    unlock_material_pct:          3.0
+    # R204 tightens the materiality bar for a concentrated unlock, and Section
+    # 12's first open item applies the same tightening when the holder count
+    # is undisclosed.
+    unlock_concentrated_pct:      1.5
+    unlock_concentrated_holders:  10
+    results_buffer_sessions:      5
+    max_gap_above_trigger_pct:    3.0
+    entry_limit_premium_pct:      0.5
+    risk_per_trade_pct_tierA:     0.50
+    risk_per_trade_pct_tierB:     0.25
+    max_open_positions_tierA:     2
+    max_open_positions_tierB:     1
+    max_module_open_risk_pct:     1.50
+    gap_risk_mcap_mid_cr:         10000
+    gap_risk_mcap_small_cr:       3000
+    gap_risk_pct_under_10k_cr:    15.0
+    gap_risk_pct_under_3k_cr:     25.0
+    cohort_health_weak_pct:       40.0
+    vix_max:                      22.0
+
+  # ---- What happens when a required field cannot be fetched ---------------
+  #
+  # The specification says a missing input is a REJECT, never a skipped check.
+  # Applied literally to the data a free stack can reach, that rejects every
+  # stock forever: issue price, price band, free float and promoter pledge have
+  # no free source and must be supplied by hand or scraped.
+  #
+  #   require  missing -> REJECT_DATA. The literal reading, and the default.
+  #   flag     missing -> the rule does not reject, but the stock is marked
+  #            unverified on it everywhere it appears. NOT "assume it passes".
+  #   skip     the rule is not evaluated.
+  #
+  # Only these four rules may be relaxed. Every other check reads the price
+  # feed or the NSE archive, where a missing input is a broken fetch.
+  data_policy:
+    R102: require    # price band
+    R104: require    # free float
+    R105: require    # listing discount
+    R106: require    # promoter pledge
+
+  # ---- Corrections to defects in the specification ------------------------
+  #
+  # Each restores the literal text when set false, so the difference is
+  # measurable rather than argued about.
+  corrections:
+    # R301 searches for the base high in a window that ENDS at the current
+    # session, while R401 fires when the close exceeds that high. A close above
+    # the base high implies a high above it too, so on the session a breakout
+    # qualifies, the base high moves to that bar, base_len collapses to 1 and
+    # R301 rejects the base the trigger was about to fire on. As written, R301
+    # and R401 are mutually exclusive and no signal can ever be produced. True
+    # searches the bars BEFORE the current one for the base high.
+    r301_exclude_trigger_bar: true
+    # R303 divides today's ATR by the ATR at the base's HIGH bar — a single
+    # observation, and typically the widest bar in the window since highs are
+    # made on expansion. That inflates the denominator and passes the
+    # contraction test for the wrong reason. True averages the first few bars
+    # of the base instead.
+    r303_smooth_reference_atr: true
+    # R304 compares the last 5 sessions' volume against a baseline that
+    # INCLUDES those same 5 sessions. At the EARLY relaxation of base_len >= 8
+    # they are five eighths of their own denominator and the test becomes
+    # close to unsatisfiable. True excludes the trailing window.
+    r304_exclude_recent_from_baseline: true
+
+  regime:
+    index_fast_ma: 50
+    index_slow_ma: 200
+    # R001 as written pairs "above the 50 DMA" with a golden-cross condition.
+    # The swing framework's Layer 0 does not ask for the second one, so the
+    # same market can be tradeable there and shut here. Off: the index only has
+    # to hold above its 50 DMA, and the individual stock's own trend — which is
+    # what R3xx and R4xx actually test — decides the rest. Set true for the
+    # specification's literal reading, which is the more defensive one.
+    require_ma_stack: false
+    # Cohort health samples every listing inside this window, newest first.
+    #
+    # The specification says "the last 10 mainboard listings". Ten moves the
+    # reading in 10-point steps against thresholds that are 20 points apart, so
+    # two stocks flipping takes the module from full size to rejecting every
+    # trade. Measured on a live cohort the rolling ten-listing figure swung
+    # 30% to 90% and crossed both the 40% floor and the 60% healthy line
+    # repeatedly — a regime gate driven by noise.
+    #
+    # A 200-session window is close to the whole tracked universe, so it asks a
+    # slightly different question: "how is the young cohort holding up" rather
+    # than "how is the market treating the newest listings right now". Slower
+    # to move, and far more stable.
+    cohort_window_sessions: 200
+    # Optional cap on the count, applied after the window. 0 means no cap;
+    # set 10 to restore the specification's sample exactly.
+    cohort_sample: 0
+    cohort_min_sample: 5
+    cohort_min_session_age: 20
+    froth_sample: 10
+    froth_min_history: 30
+
+  base:
+    max_lookback_sessions: 60
+    atr_period: 10
+    # Bars averaged for R303's reference ATR when the correction is on.
+    atr_reference_bars: 5
+    dryup_recent_sessions: 5
+    avg_volume_sessions: 20
+    # EARLY relaxes the length and tightens the contraction, per R3xx's note.
+    early_min_sessions: 8
+    early_atr_contraction_ratio: 0.50
+
+  score:
+    updown_volume_ratio: 1.3
+    float_turnover_min: 1.0
+    distribution_window: 25
+    distribution_drop_pct: 1.0
+    distribution_clean_max: 1
+    distribution_heavy_min: 4
+    closing_range_pct: 60.0
+    mature_session_age: 40
+    # R504's bands. The bottom one returns zero, which skips the trade — a
+    # gate in all but name, and the one place the specification's "scores never
+    # grant permission" principle bends. Implemented as written.
+    bands:
+      full_at: 4
+      three_quarter_at: 2
+      half_at: 0
+
+  sizing:
+    # R502 sizes against the wider structural stop while R602 exits on a close
+    # back below base_high, which is far tighter and fires first in nearly
+    # every losing trade. The position is then sized for a risk it never takes
+    # and every R multiple is measured against a denominator the trade never
+    # had — which is what makes R702/R704's "-3R" unreachable.
+    #
+    #   effective   size against the level that actually exits the trade, so
+    #               the recorded R means what the kill switches assume.
+    #   structural  the specification as written.
+    stop_source: effective
+    # The floor that makes `effective` safe: without it a 0.5% stop distance
+    # turns the risk budget into a position many times the account.
+    min_stop_distance_atr: 0.5
+    tick_size: 0.05
+    late_state_max_mult: 0.5
+    gap_risk_multiple: 2.0
+
+  exits:
+    r602_failed_breakout: true
+
+  kill_switches:
+    min_closed_trades: 10
+    max_cumulative_r: -3.0
+    benchmark_min_trades: 20
+    # R701/R703 kill a tier on a win rate under 30%. A system that cuts losers
+    # fast and targets 2R runs at 30-40% by design, so the tripwire sits on the
+    # expected operating point and a ten-trade sample crosses it on noise.
+    # R702/R704 test the same failure through cumulative R, which is the
+    # statistic that separates a working fast-fail system from a broken one.
+    win_rate_switches: false
+    min_win_rate_pct: 30.0
+
+  unlocks:
+    # Listing follows allotment by a couple of working days under T+3.
+    allotment_offset_days: 2
+    compute_when_undisclosed: true
+    # An unlock whose size is undisclosed cannot be measured against the
+    # materiality bar. Treating it as immaterial would disable the blackout on
+    # exactly the names whose RHP nobody has read, so the default is the
+    # conservative direction: unknown size counts as material, and is flagged.
+    unknown_materiality: material
+
+  sources:
+    listing_register_ttl_hours: 12
+    max_bhavcopy_lookback_sessions: 90
+    # Chittorgarh is server-rendered and its robots.txt permits this; it
+    # supplies issue price and anchor lock-in dates. Anything it misses falls
+    # through to the manual-entry nudge on the stock's card.
+    chittorgarh: true
+    # investorgain renders its table client-side, so it cannot be part of a
+    # scheduled headless run — it is a manual "refresh IPO facts" action.
+    # Grey-market premium is stored for display only: Section 11 excludes it
+    # from every gate and from the confidence score.
+    investorgain: false

@@ -124,6 +124,12 @@ class Evaluation:
     # Filled in by Layer 5.
     risk: dict[str, Any] = field(default_factory=dict)
 
+    # Candle and range shapes on the recent daily and weekly bars, filled in
+    # by the scanner. Context for the reader and nothing else: no check, no
+    # score, no rank and no sizing decision reads this, which is why it is set
+    # after `evaluate` has finished rather than passed into it.
+    patterns: list[dict[str, Any]] = field(default_factory=list)
+
     # Filled in by the ranking pass. Every mode's value is kept, not only the
     # active one, so a trade logged today can be re-analysed later against a
     # ranking that was not in use when it was taken.
@@ -177,6 +183,7 @@ class Evaluation:
             "cap_tier": self.cap_tier,
             "checks": [c.to_dict() for c in self.checks],
             "risk": self.risk,
+            "patterns": self.patterns,
             "date": str(s.date.date()),
             "close": round(s.close, 2),
             "ema20": round(s.ema20, 2),

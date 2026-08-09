@@ -137,12 +137,13 @@ export function Card({ children, className = "", pad = true, ...rest }: {
   );
 }
 
-export function Stat({ label, value, tone, sub }: {
-  label: string; value: ReactNode; tone?: "pass" | "warn" | "fail"; sub?: string;
+export function Stat({ label, value, tone, sub, help }: {
+  label: string; value: ReactNode; tone?: "pass" | "warn" | "fail";
+  sub?: string; help?: string;
 }) {
   return (
     <div className="stat">
-      <div className="stat-k"><Term>{label}</Term></div>
+      <div className="stat-k"><Term help={help}>{label}</Term></div>
       <div className={`stat-v ${tone ? `t-${tone}` : ""}`}>{value}</div>
       {sub && <div className="stat-sub">{sub}</div>}
     </div>
@@ -242,6 +243,9 @@ export function Modal({ title, onClose, children, wide, header }: {
 export interface Column<T> {
   key: string;
   label: string;
+  /** Overrides the glossary. Needed where the label is built at runtime, or
+   *  where a generic word ("Reason", "Price") means something narrower here. */
+  help?: string;
   num?: boolean;
   width?: number;
   sort?: (r: T) => number | string | null;
@@ -282,7 +286,7 @@ export function DataTable<T>({ rows, cols, initialSort, onRow, empty, rowKey }: 
                   className={`${c.num ? "num" : ""} ${c.sort ? "sortable" : ""} ${
                     sort.key === c.key ? (sort.asc ? "sorted asc" : "sorted") : ""}`}
                   onClick={c.sort ? () => toggle(c.key) : undefined}>
-                <Term>{c.label}</Term>
+                <Term help={c.help}>{c.label}</Term>
               </th>
             ))}
           </tr>

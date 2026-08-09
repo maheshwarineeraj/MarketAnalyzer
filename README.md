@@ -4,13 +4,22 @@ A modular market analysis toolkit for NSE equities.
 
 **Swing Scanner** is the first module: it pulls live data when triggered, runs
 every stock through the swing framework's five layers, ranks what survives, and
-gives the reasoning behind every check. Further analysis modules plug into the
-same core and dashboard.
+gives the reasoning behind every check.
 
-The swing framework's job is to say no most of the time. So is this tool's.
+**IPO Tracker** is the second: listings under 200 sessions old, where the swing
+framework's moving averages do not exist yet, evaluated against the
+Recently-Listed Breakout rules — lifecycle state, hard exclusions, the lock-in
+calendar, base detection and a breakout trigger. It runs in **shadow mode**: it
+records what its rules would have done and marks it forward, without touching
+the journal or the open book. Its entry rules have never been validated on this
+data, and on free data they cannot be, so the forward record is the only
+evidence there is going to be.
+
+Both modules' job is to say no most of the time. So is this tool's.
 
 ```bash
 .venv/bin/analyzer scan --screen nifty500
+.venv/bin/analyzer ipo scan
 ```
 
 ---
@@ -109,6 +118,17 @@ reasoning behind every check:
 ```bash
 .venv/bin/analyzer serve
 ```
+
+**Learn** — four tabs inside the dashboard. *How it works* walks the funnel
+layer by layer; *Reading a chart* teaches what a bar is, what the three chart
+types throw away, how daily bars fold into weekly ones, and what trend, levels,
+moving averages and volume look like, ending in a drawn gallery of every
+pattern the detector reports — each tile opens the exact test applied, with
+your own thresholds substituted, a near miss that fails it, and what the shape
+does not establish; *Try it* runs the real evaluator against sliders so you can
+watch checks flip; *Glossary* defines every term the interface uses. The
+playground calls the engine and the pattern gallery takes its definitions from
+`/api/patterns`, so neither can teach what the code used to do.
 
 **Desktop app** (macOS) — a control panel and a menu bar item that start and
 stop that server, so the dashboard is a double-click rather than a terminal you
@@ -613,6 +633,42 @@ the EMA band) records the margin, says so in its reasoning, and raises a
 is rolling over is a trend running out. The ADX check now reports whether it is
 rising or falling and from what. This is context — it does not change pass/fail.
 
+### Chart patterns
+
+A stock's detail screen lists the shapes on its recent daily and weekly bars.
+Two kinds, and the difference matters:
+
+**Candle and range shapes**, read from a handful of bars — bullish engulfing,
+hammer, piercing line, morning star, three white soldiers, harami, inside bar
+and its breakout, narrow range, a 20-session range breakout and a new 52-week
+high.
+
+**Base structures**, spanning weeks or months and built from turning points
+rather than from one bar's four prices — double bottom, triple bottom, inverse
+head and shoulders, cup and handle. None of these exists until a specific level
+is cleared, so each is reported on the bar whose close *crosses* that level and
+not on the ones that follow: a structure is one event, and a base that broke
+out a month ago is history. On a live Nifty 200 they run from 7% of names (cup
+and handle) down to 1% (inverse head and shoulders).
+
+Weekly bars are resampled from the daily series rather than fetched, and a
+shape on a bar that is still trading — today mid-session, or any week before
+Friday closes — is marked unconfirmed.
+
+**None of it is an input.** No check reads a pattern, none of it reaches the
+quality score, the ranking, Layer 5 or a position size; the section exists
+because a chart is easier to read described than reconstructed from twelve
+numbers. These are the conventional definitions, not thresholds measured
+against outcomes the way the framework's have been, and an uncalibrated signal
+that quietly nudged a grade is precisely what a one-failure-eliminates funnel
+exists to keep out. Everything is configurable under `patterns:`, and
+`patterns.enabled: false` removes the section without changing a single scan
+result.
+
+Only bullish shapes are detected. A bearish pattern on a name that has already
+cleared six layers of trend and momentum checks is a contradiction this screen
+has no honest way to resolve.
+
 ### Check states
 
 | State | Meaning |
@@ -651,6 +707,9 @@ close"** and sorted to the top. Re-run after 15:30 IST to confirm.
 | OHLCV, Nifty 50 (`^NSEI`), India VIX (`^INDIAVIX`) | Yahoo Finance chart API |
 | Market cap, next earnings date | Yahoo Finance quote API |
 | Index constituents, sector classification | NSE published CSVs |
+| Listing dates, settlement series | NSE `EQUITY_L.csv` register |
+| Delivery %, traded value | NSE `sec_bhavdata_full` daily files |
+| IPO issue price | Chittorgarh, or entered by hand |
 
 No API keys. Yahoo blocks Python's default TLS fingerprint, so requests go
 through `curl_cffi` with a browser impersonation profile.
@@ -667,13 +726,25 @@ cached constituent list is used and flagged as stale.
 NSE names. Layer 5C is a safety net — confirm on the exchange site before
 entering.
 
+**Five of the IPO module's inputs have no free source.** Issue price, price
+band, free float, promoter pledge and the share count attached to each lock-in
+expiry come from the RHP and quarterly filings. The module treats a missing
+input as a rejection rather than a pass — so out of the box most of the cohort
+is blocked, and the scan says exactly which field blocked what. Supply them per
+symbol (`analyzer ipo facts set`, or the stock's card in the dashboard) and
+each one unblocks the rules that need it. Every value records where it came
+from, and hand-entered figures are never overwritten by a scrape.
+
+Daily NSE files never change once published, so they are cached permanently. A
+first IPO scan fetches about seventy of them; after that the daily cost is one.
+
 ## Tests
 
 ```bash
 .venv/bin/python -m pytest tests/ -q
 ```
 
-117 tests cover all eleven branches of the regime table, every layer check
+352 tests cover all eleven branches of the regime table, every layer check
 boundary, all five Layer 5 constraints, and the framework's own worked sizing
 example (₹10L account, 1% risk, ₹1,000 entry, ₹30 ATR → 166 shares). Indicators
 are validated against the `ta` package and an independent textbook Wilder loop.
@@ -681,7 +752,11 @@ The extensions, the ranking engine and the journal analytics have their own
 tests, including the lumpiness control and a check that the ranking separates
 two names the quality score cannot. Auth has its own suite covering password
 hashing, session expiry, cross-account profile isolation, path traversal in
-profile names, and the settings allowlist.
+profile names, and the settings allowlist. The IPO module has its own suite
+covering every lifecycle boundary, the three behaviours of the missing-data
+policy, the corrections to the specification's defects — including the one that
+would otherwise make a signal impossible — the exit hierarchy's ordering, and
+the kill switches.
 
 ## Layout
 
@@ -703,6 +778,8 @@ analyzer/
     datafeed.py        Yahoo client, caching, split adjustment
     universe.py        NSE constituent lists, sectors, cap tiers
     indicators.py      EMA/SMA/RSI/ADX/DI/MACD/ATR (Wilder smoothing)
+    patterns.py        candle and range shapes, daily and weekly — description
+                       only, never an input to a decision
   swing/               the swing trading module
     regime.py          Layer 0
     evaluate.py        Layers 1-4 + the quality score
@@ -749,16 +826,19 @@ Three things, and none of them touch the shell:
    ```python
    MODULES = [{"id": "scan", "label": "Swing Scanner", "icon": "◎",
                "group": "Trade", "description": "..."}]
-   PLANNED_MODULES = [{"id": "ipo", "label": "IPO Tracker", ...}]
    ```
 
 3. **View** — one component under `frontend/src/views/`, rendered from the
    switch in `App.tsx`, plus its own API routes.
 
 Routing, navigation and the shared table/modal/tooltip helpers need no changes.
-`PLANNED_MODULES` renders greyed-out "soon" entries — IPO Tracker sits there
-now, since recently listed stocks have no 200 DMA and need their own rules
-rather than the swing framework's.
+`PLANNED_MODULES` renders greyed-out "soon" entries for work that is announced
+but not built; it is empty now that IPO Tracker has shipped.
+
+IPO Tracker is the worked example. It added `core/nsedata.py` — shared, because
+listing dates and delivery data are not swing-specific — and everything else
+under `analyzer/ipo/`. It reuses the data feed, indicators, universe, auth,
+profile context and the whole UI kit unchanged.
 
 The journal is module-agnostic on purpose: any module that produces entries can
 record them and be measured by the same R-multiple analytics.

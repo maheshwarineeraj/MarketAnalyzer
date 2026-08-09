@@ -138,6 +138,20 @@ TEMPLATE = """<!doctype html>
     </tr>{% endfor %}
   </table></div>
 
+  {% if e.patterns %}
+  <div class="scroll"><table style="margin-top:10px">
+    <tr><th></th><th>Chart pattern</th><th>Bar</th>
+      <th>What the bars did — context only, no check or score reads this</th></tr>
+    {% for p in e.patterns %}<tr>
+      <td class="m">{{ 'D' if p.timeframe == 'daily' else 'W' }}</td>
+      <td>{{ p.name }}{% if not p.confirmed %}
+        <em style="color:var(--partial)">(bar still open)</em>{% endif %}</td>
+      <td class="num">{{ p.date }}</td>
+      <td>{{ p.detail }}</td>
+    </tr>{% endfor %}
+  </table></div>
+  {% endif %}
+
   {% if e.risk.checks %}
   <div class="scroll"><table style="margin-top:10px">
     <tr><th></th><th>Layer 5</th><th>Check</th><th>Value</th><th>Reasoning</th></tr>

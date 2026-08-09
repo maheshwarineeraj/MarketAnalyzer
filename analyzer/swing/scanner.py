@@ -26,6 +26,7 @@ from ..core.config import POSITIONS_PATH, Screen
 from ..core.datafeed import DataFeed, bar_is_live, sessions_until
 from .evaluate import ELIMINATED, SETUP_A, Evaluation, evaluate
 from ..core.indicators import InsufficientData, compute
+from ..core.patterns import detect as detect_patterns
 from .regime import Regime, assess
 from .risk import Portfolio, load_portfolio, portfolio_health
 from ..core.universe import TIER_UNKNOWN, Universe, resolve_symbols
@@ -350,6 +351,14 @@ class Scanner:
                 market_cap_cr=mcap,
                 cap_tier=tiers.get(sym, TIER_UNKNOWN),
             )
+            # Attached after the verdict, never before it: patterns describe
+            # the chart for whoever opens the stock, and no layer, score or
+            # rank is allowed to have seen them.
+            try:
+                ev.patterns = detect_patterns(df, cfg, snap.is_live_bar)
+            except Exception as exc:
+                log.debug("pattern detection failed for %s: %s", sym, exc)
+
             if mcap is None and min_mcap > 0 and on_unknown == "flag":
                 ev.warnings.append(
                     f"Market cap unknown — the ₹{min_mcap:,.0f} Cr liquidity floor "

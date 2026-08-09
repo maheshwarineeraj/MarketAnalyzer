@@ -299,6 +299,7 @@ export function Scanner({ boot, screens, onScanned }: {
                              { key: "stage", label: "Stage", sort: (r) => r.stage,
                                render: (r) => <Badge tone="neutral">{r.stage}</Badge> },
                              { key: "reason", label: "Reason",
+                               help: "Why no layer ever saw this symbol.",
                                render: (r) => <span className="wrap muted">{r.reason}</span> },
                            ]} />
               )}

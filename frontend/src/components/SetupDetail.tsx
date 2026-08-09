@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { api, ApiError, type Setup } from "../lib/api";
-import { Badge, Button, CapTier, Field, Modal, Note, Stat } from "./ui";
+import { api, ApiError, type Pattern, type Setup } from "../lib/api";
+import { Badge, Button, CapTier, Field, Modal, Note, Stat, Term } from "./ui";
 import { Icon } from "./Icon";
 
 const inr = (n: number | null | undefined) =>
@@ -39,6 +39,52 @@ function EntryZoneBar({ zone, price }: {
         <span><i className="sw sw-now" /> now {inr2(price)}</span>
       </div>
     </>
+  );
+}
+
+/** When a pattern printed, in the units of its own timeframe. */
+function when(p: Pattern) {
+  const [unit, plural] = p.timeframe === "daily"
+    ? ["session", "sessions"] : ["week", "weeks"];
+  if (p.bars_ago === 0) return p.timeframe === "daily" ? "latest bar" : "this week";
+  if (p.bars_ago === 1) return `1 ${unit} ago`;
+  return `${p.bars_ago} ${plural} ago`;
+}
+
+/** What the chart looks like — reported, and deliberately not counted.
+ *
+ * Everything else in this modal is something the framework measured and acted
+ * on. These are not: the shapes carry the conventional definitions rather than
+ * thresholds calibrated against outcomes here, so the box says plainly that
+ * nothing reads them. Without that line the position beside the checks would
+ * imply the same standing. */
+function Patterns({ patterns }: { patterns: Pattern[] }) {
+  return (
+    <div className="box">
+      <h4>Chart patterns — context, not a signal</h4>
+      {patterns.map((p) => (
+        <div className="pat-row" key={`${p.timeframe}-${p.id}`}>
+          <span className={`pat-tf pat-tf--${p.timeframe}`}>
+            {p.timeframe === "daily" ? "D" : "W"}
+          </span>
+          <div>
+            <div style={{ display: "flex", gap: 8, alignItems: "baseline",
+                          flexWrap: "wrap" }}>
+              <span className="check-name"><Term help={p.what}>{p.name}</Term></span>
+              <Badge soft>{p.kind}</Badge>
+              {!p.confirmed && <Badge tone="warn" soft>bar still open</Badge>}
+              <span className="pat-when">{when(p)} · {p.date}</span>
+            </div>
+            <div className="check-detail">{p.detail}</div>
+          </div>
+        </div>
+      ))}
+      <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>
+        Nothing here reaches a check, the quality score, the ranking or the
+        position size — this stock was graded exactly as it would have been
+        with no pattern on the chart at all.
+      </div>
+    </div>
   );
 }
 
@@ -117,6 +163,9 @@ export function SetupDetail({ setup: s, scanId, onClose }: {
         ))}
       </div>
 
+      {/* --- chart patterns --- */}
+      {(s.patterns ?? []).length > 0 && <Patterns patterns={s.patterns!} />}
+
       {/* --- layer 5 --- */}
       {(s.risk?.checks ?? []).length > 0 && (
         <div className="box">
@@ -144,7 +193,10 @@ export function SetupDetail({ setup: s, scanId, onClose }: {
         <h4>Ranking — #{s.rank} by {s.rank_mode}</h4>
         <div className="grid">
           {Object.entries(s.rank_positions ?? {}).map(([k, v]) => (
-            <Stat key={k} label={`rank by ${k}`} value={`#${v}`} />
+            <Stat key={k} label={`rank by ${k}`} value={`#${v}`}
+                  help={`Where this setup places under the ${k} mode. All four `
+                      + "rank the same pool, so a name that only leads under one "
+                      + "of them is worth a second look."} />
           ))}
         </div>
       </div>
@@ -168,14 +220,18 @@ export function SetupDetail({ setup: s, scanId, onClose }: {
           <h4>You already hold this</h4>
           <div className="grid">
             <Stat label="Held" value={`${sizing.held_qty} sh`}
+                  help="Shares already open in this name, and the risk they commit."
                   sub={`${inr(sizing.held_risk)} risk committed`} />
             <Stat label="Full size" value={`${sizing.quantity} sh`}
+                  help="What a fresh position would be at today's price and stop."
                   sub={`at ${sizing.risk_pct}% of account`} />
             <Stat label="Room to add"
+                  help="Full size minus what you hold. The risk budget is per name, so a partial position leaves headroom rather than closing the door."
                   value={<span className={sizing.remaining_qty > 0 ? "pos" : ""}>
                     {sizing.remaining_qty} sh</span>}
                   sub={inr(sizing.remaining_capital) + " more capital"} />
             <Stat label="Budget free" value={inr(sizing.remaining_budget)}
+                  help="Rupees of risk this name may still take on, out of its whole budget."
                   sub={`of ${inr(sizing.risk_budget)}`} />
           </div>
           <div className="meter" style={{ marginTop: 10 }}>
@@ -196,8 +252,10 @@ export function SetupDetail({ setup: s, scanId, onClose }: {
           <div className="tbl-wrap">
             <table className="tbl exit-tbl">
               <thead><tr>
-                <th>Level</th><th className="num">Price</th>
-                <th className="num">Gain</th><th className="num">R:R</th>
+                <th><Term help="A milestone measured in ATRs from your entry, so it scales with how much this stock actually moves.">Level</Term></th>
+                <th className="num"><Term help="Where that milestone sits in rupees.">Price</Term></th>
+                <th className="num"><Term help="Move from entry to that level, in percent.">Gain</Term></th>
+                <th className="num"><Term help="Reward against the same 1R the stop defines. The stop is 2× ATR away, so 2× ATR above entry is exactly 1:1.">R:R</Term></th>
                 <th>What to do</th>
               </tr></thead>
               <tbody>

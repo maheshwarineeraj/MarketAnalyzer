@@ -107,8 +107,44 @@ export const SETTINGS_HELP: Record<string, string> = {
     "Which ranking decides the order when more setups qualify than you have slots. points = the 20-point scorecard; composite = continuous; quality = how cleanly it passes; rs = pure relative strength.",
   "ranking.a_setups_outrank_b":
     "On (default), every A-setup ranks above every B regardless of score, because Layer 4 is a hard gate. Off ranks purely on the score.",
+
+  // --- patterns ---
+  "patterns.enabled":
+    "Show candle and range patterns — engulfings, hammers, inside bars, breakouts — on a stock's detail screen. Off removes the section. Either way nothing changes about which stocks pass, what they score or how they rank.",
+};
+
+/* The form groups by the config's top-level key, which names a layer of the
+ * framework rather than anything visible in the interface. Saying which layer,
+ * and what moving anything inside it changes, is what makes the group legible. */
+export const GROUP_HELP: Record<string, string> = {
+  account:
+    "Your capital and how much of it one trade may risk. Everything sized anywhere in the app comes from these five numbers.",
+  regime:
+    "Layer 0 — the market check that runs before any stock is looked at. It decides how many positions you may hold and at what size, so these move every scan at once.",
+  relative_strength:
+    "Layer 1 — the comparison against Nifty 50. The framework's core thesis is to trade only what is already outperforming, and this is where that bar is set.",
+  structure:
+    "Layer 2 — where price sits on the chart: above the 200 DMA, and how far above the 20 EMA is still a pullback rather than a chase.",
+  momentum:
+    "Layer 3 — RSI, ADX and MACD. Two of the three must agree, so these thresholds decide most of what survives a scan.",
+  classification:
+    "Layer 4 — how a survivor is graded A or B, and how much may fall short of a full pass before it is neither.",
+  portfolio:
+    "Layer 5 — the caps that stop a book from becoming one concentrated bet, plus the stop distance every position starts with.",
+  exits:
+    "What happens after the fill: when the stop moves up, how it trails, and which conditions call for trimming or exiting.",
+  liquidity:
+    "The gate applied before any layer runs. Names too small or too thinly traded never enter the scan, so this also decides how long a scan takes.",
+  ranking:
+    "Which setups get the slots when more qualify than you can hold. Ranking never overrides a framework pass or fail — it only orders what already passed.",
+  patterns:
+    "Candle and range shapes on the daily and weekly bars, shown as context on a stock's detail screen. Unlike everything above, this changes nothing about a scan's outcome — no check, score, rank or position size reads a pattern.",
 };
 
 export function settingHelp(path: string[]): string | undefined {
   return SETTINGS_HELP[path.join(".")];
+}
+
+export function groupHelp(group: string): string | undefined {
+  return GROUP_HELP[group];
 }

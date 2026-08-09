@@ -7,6 +7,7 @@ import { Icon, type IconName } from "./components/Icon";
 import { Badge, Button, Spinner, TooltipHost } from "./components/ui";
 import { Auth } from "./views/Auth";
 import { Scanner } from "./views/Scanner";
+import { Ipo } from "./views/Ipo";
 import { Journal } from "./views/Journal";
 import { Screens, Settings } from "./views/Misc";
 import { Positions } from "./views/Positions";
@@ -168,6 +169,7 @@ export default function App() {
           {view === "scan" && (
             <Scanner boot={boot} screens={screens} onScanned={setLastScan} />
           )}
+          {view === "ipo" && <Ipo />}
           {view === "journal" && <Journal />}
           {view === "positions" && <Positions />}
           {view === "history" && <History />}

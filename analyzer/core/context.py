@@ -69,6 +69,7 @@ EDITABLE_PATHS: tuple[tuple[str, ...], ...] = (
     ("liquidity", "min_turnover_cr"),
     ("ranking", "mode"),
     ("ranking", "a_setups_outrank_b"),
+    ("patterns", "enabled"),
 )
 
 
@@ -128,6 +129,15 @@ class ProfileContext:
     def history_path(self) -> Path:
         return self.directory / (self.config.get("history", {}).get("path")
                                  or "scans.db")
+
+    @property
+    def ipo_facts_path(self) -> Path:
+        """IPO facts a user supplied or a scraper fetched — their own research."""
+        return self.directory / "ipo_facts.db"
+
+    @property
+    def ipo_trades_path(self) -> Path:
+        return self.directory / "ipo_trades.db"
 
     @property
     def screens_dir(self) -> Path:

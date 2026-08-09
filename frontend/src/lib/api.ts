@@ -48,6 +48,100 @@ const del = <T,>(p: string) => request<T>(p, { method: "DELETE" });
 
 /* ---------------- types ---------------- */
 
+/* ---------------- IPO Tracker ---------------- */
+
+export interface IpoCheck {
+  id: string; name: string; state: string; value: string; detail: string;
+  missing_field: string | null; policy: string | null;
+}
+export interface IpoState {
+  state: string; label: string; meaning: string; session_age: number;
+  listing_date: string; sessions_to_next: number | null;
+  next_state: string | null; allows_entry: boolean; tier: string | null;
+  live_bar_excluded: boolean;
+}
+export interface IpoScoreComponent {
+  key: string; label: string; points: number; value: string;
+  detail: string; available: boolean;
+}
+export interface IpoUnlock {
+  id: number | null; symbol: string; event_type: string; label: string;
+  unlock_date: string; released_shares: number | null;
+  pct_of_equity: number | null; holder_count: number | null;
+  source: string; computed: boolean; days_away?: number;
+  window_starts?: string; window_ends?: string; material?: boolean;
+  basis?: string; in_blackout?: boolean;
+}
+export interface IpoCandidate {
+  symbol: string; name: string; sector: string | null; state: IpoState;
+  market_cap_cr: number | null; last_close: number | null;
+  median_turnover_cr: number | null; series: string | null;
+  gates: { checks?: IpoCheck[]; unverified?: string[]; missing_fields?: string[] };
+  base: Record<string, number | boolean> | null;
+  base_checks: IpoCheck[];
+  score: { total: number; components: IpoScoreComponent[]; unread: string[];
+           delivery_slope: number | null; range: number[] } | null;
+  trigger: Record<string, number | string | null> | null;
+  trigger_checks: IpoCheck[];
+  sizing: Record<string, unknown> | null;
+  unlocks: IpoUnlock[];
+  missing_facts: string[]; unverified: string[];
+  stage: string; blocked_by: string | null; reason: string;
+}
+export interface IpoRegime {
+  allows_entries: boolean; size_mult: number; reason: string;
+  checks: IpoCheck[]; flags: string[];
+  cohort_health_pct: number | null; cohort_n: number; as_of: string;
+}
+export interface IpoKillSwitch {
+  tier: string; active: boolean; closed_trades: number;
+  win_rate: number | null; cumulative_r: number | null;
+  triggered: string[]; reason: string;
+}
+export interface IpoScanResult {
+  regime: IpoRegime; mode: string;
+  signals: IpoCandidate[]; watchlist: IpoCandidate[];
+  tracking: IpoCandidate[]; rejected: IpoCandidate[];
+  exits: Record<string, unknown>[];
+  kill_switches: Record<string, IpoKillSwitch>;
+  benchmark: Record<string, unknown>;
+  funnel: Record<string, number>;
+  data_integrity: {
+    missing_by_field: Record<string, string[]>;
+    missing_counts: Record<string, number>;
+    unverified_by_rule: Record<string, string[]>;
+    unverified_counts: Record<string, number>;
+    needs_manual_entry: { symbol: string; missing: string[] }[];
+    needs_manual_entry_total: number;
+    archive_cache: Record<string, string | number | null>;
+  };
+  warnings: string[]; scanned: number;
+  counts: Record<string, number>;
+  started_at: string; finished_at: string; duration_s: number; scan_date: string;
+}
+export interface IpoFactsPayload {
+  symbol: string;
+  facts: Record<string, { field: string; label: string; value: number | null;
+                          provenance: string; as_of: string; stale: boolean;
+                          note: string | null }>;
+  unlocks: IpoUnlock[]; missing: string[]; free_float_pct: number | null;
+  form?: { field: string; label: string; help: string;
+           stale_after_sessions: number | null; required_for: string[] }[];
+  event_types?: { value: string; label: string }[];
+  found?: Record<string, unknown>; errors?: string[];
+}
+export interface IpoTrade {
+  id: number; symbol: string; tier: string; mode: string; signal_date: string;
+  entry_date: string | null; entry_price: number | null;
+  stop_price: number | null; exit_date: string | null;
+  exit_price: number | null; exit_rule_id: string | null;
+  r_multiple: number | null; score: number | null;
+  candlestick_tag: string; is_open: boolean; filled: boolean;
+  notes: string | null;
+}
+
+
+
 export interface AppUser {
   id: number; username: string; display_name: string;
   is_admin: boolean; created_at: string; last_login_at: string | null;
@@ -72,6 +166,30 @@ export interface Check {
   value: string; detail: string; score: number; max_score: number;
   upgrade: string | null; margin: number | null; fragile: boolean;
 }
+/* Candle and range shapes on the recent daily and weekly bars. Descriptive
+ * only — nothing here feeds a check, the score, the ranking or sizing, and the
+ * interface has to keep saying so. Absent on scans archived before patterns
+ * existed, so every reader treats it as optional. */
+export interface Pattern {
+  id: string; name: string; timeframe: "daily" | "weekly"; kind: string;
+  what: string; date: string; bars_ago: number; detail: string;
+  confirmed: boolean;
+}
+/* Every shape the detector knows, with the definition it reports by. The Learn
+ * gallery draws the pictures and takes the words from here, so a threshold
+ * changed in the engine cannot leave the lesson describing the old one. */
+export interface PatternSpec {
+  id: string; name: string; kind: string; what: string;
+  /** The test actually applied, carrying this profile's own thresholds. */
+  rule: string;
+  /** What the shape does not establish. */
+  caveat: string;
+}
+export interface PatternCatalogue {
+  enabled: boolean; timeframes: string[];
+  lookback: Record<string, number>;
+  patterns: PatternSpec[];
+}
 export interface Setup {
   symbol: string; name: string; sector: string; setup: string;
   provisional_a: boolean; soft_conditions: number; quality_score: number;
@@ -84,6 +202,7 @@ export interface Setup {
   market_cap_cr: number | null; cap_tier: string; checks: Check[];
   risk: { tradeable?: boolean; blockers?: string[]; checks?: RiskCheck[];
           sizing?: Sizing };
+  patterns?: Pattern[];
   date: string; close: number; ema20: number; sma50: number; sma200: number;
   ema_band_pct: number; rsi: number; adx: number; plus_di: number;
   minus_di: number; macd_line: number; macd_hist: number; atr: number;
@@ -397,6 +516,27 @@ export const api = {
   scanResult: (id: string) => get<ScanResult>(`/api/scan/${id}/result`),
 
   simulate: (b: Record<string, number>) => post<Setup>("/api/simulate", b),
+
+  startIpoScan: (noCache: boolean) =>
+    post<{ scan_id: string }>("/api/ipo/scan", { no_cache: noCache }),
+  ipoScanStatus: (id: string) => get<ScanStatus>(`/api/ipo/scan/${id}`),
+  ipoScanResult: (id: string) => get<IpoScanResult>(`/api/ipo/scan/${id}/result`),
+  ipoFacts: (symbol: string) => get<IpoFactsPayload>(`/api/ipo/facts/${symbol}`),
+  saveIpoFacts: (symbol: string, values: Record<string, number | null>,
+                 asOf?: string) =>
+    put<IpoFactsPayload & { written: string[] }>(
+      `/api/ipo/facts/${symbol}`, { values, as_of: asOf ?? null }),
+  fetchIpoFacts: (symbol: string) =>
+    post<IpoFactsPayload>(`/api/ipo/facts/${symbol}/fetch`),
+  addIpoUnlock: (symbol: string, body: Record<string, unknown>) =>
+    post<IpoFactsPayload>(`/api/ipo/unlocks/${symbol}`, body),
+  deleteIpoUnlock: (id: number) => del<{ ok: boolean }>(`/api/ipo/unlocks/${id}`),
+  ipoTrades: (mode = "shadow") =>
+    get<{ summary: Record<string, unknown>; trades: IpoTrade[];
+          kill_switches: Record<string, IpoKillSwitch>;
+          benchmark: Record<string, unknown> }>(`/api/ipo/trades?mode=${mode}`),
+
+  patternCatalogue: () => get<PatternCatalogue>("/api/patterns"),
 
   trades: () => get<{ trades: Trade[]; exit_reasons: string[];
                       totals: { open: number; closed: number; total_r: number } }>(

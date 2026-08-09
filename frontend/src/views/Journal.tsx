@@ -46,10 +46,10 @@ export function Journal() {
       render: (r) => <b>{r.symbol}</b> },
     { key: "setup", label: "Set", sort: (r) => r.setup,
       render: (r) => <Badge tone={r.setup === "A" ? "a" : "b"}>{r.setup}</Badge> },
-    { key: "entry_date", label: "Entry", sort: (r) => r.entry_date,
+    { key: "entry_date", label: "Entry date", sort: (r) => r.entry_date,
       render: (r) => r.entry_date },
-    { key: "entry_price", label: "Price", num: true, sort: (r) => r.entry_price,
-      render: (r) => inr2(r.entry_price) },
+    { key: "entry_price", label: "Entry price", num: true,
+      sort: (r) => r.entry_price, render: (r) => inr2(r.entry_price) },
     { key: "stop_price", label: "Stop", num: true, sort: (r) => r.stop_price,
       render: (r) => inr2(r.stop_price) },
     { key: "quantity", label: "Qty", num: true, sort: (r) => r.quantity,
@@ -283,8 +283,8 @@ function TradeDetail({ trade: t, reasons, onClose, onChanged }: {
       {error && <Note tone="fail">{error}</Note>}
 
       <div className="grid">
-        <Stat label="Entry" value={inr2(t.entry_price)} />
-        <Stat label="Stop" value={inr2(t.stop_price)} />
+        <Stat label="Entry price" value={inr2(t.entry_price)} />
+        <Stat label="Stop price" value={inr2(t.stop_price)} />
         <Stat label="Quantity" value={t.quantity} />
         <Stat label="1R" value={inr(t.initial_risk)} />
         {t.exit_price != null && <Stat label="Exit" value={inr2(t.exit_price)} />}
@@ -322,7 +322,7 @@ function TradeDetail({ trade: t, reasons, onClose, onChanged }: {
               </Field>
             </div>
             <div style={{ width: 160 }}>
-              <Field label="Date">
+              <Field label="Exit date">
                 <input type="date" value={when}
                        onChange={(e) => setWhen(e.target.value)} />
               </Field>
