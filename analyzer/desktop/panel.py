@@ -141,8 +141,6 @@ class ControlPanel:
         self.window.setMaxSize_((WIDTH, 4000.0))
         self.window.setReleasedWhenClosed_(False)
         self.window.center()
-        # Reopening should land where it was left, not back in the centre.
-        self.window.setFrameAutosaveName_("AnalyzerControlPanel")
 
         self.dot = self._label("●", _top(26, 24), size=17, width=18)
         self.state_label = self._label("", _top(26, 24), size=17,
@@ -211,6 +209,14 @@ class ControlPanel:
         reveal = self._button("Reveal Data Folder", "revealData:",
                               MARGIN, 14, 170)
         reveal.setAutoresizingMask_(AppKit.NSViewMaxYMargin)
+
+        # Restored last, and that ordering is the whole point. Every control
+        # is placed at an absolute offset from the top of a HEIGHT-tall
+        # window; setting this earlier resizes the window to a smaller saved
+        # frame *before* the controls exist, so they are added above the
+        # content view's top edge and simply never draw. Applied here, the
+        # autoresizing masks do the work and the log absorbs the difference.
+        self.window.setFrameAutosaveName_("AnalyzerControlPanel")
 
     def _build_log(self) -> None:
         height = (HEIGHT - LOG_TOP) - LOG_BOTTOM

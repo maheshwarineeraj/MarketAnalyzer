@@ -26,6 +26,8 @@ pytestmark = pytest.mark.skipif(sys.platform != "darwin",
                                 reason="the desktop app is macOS-only")
 
 from analyzer.desktop import launchagent                        # noqa: E402
+from analyzer.desktop import panel as panel_mod                 # noqa: E402
+from Foundation import NSMakeRect                               # noqa: E402
 from analyzer.desktop.settings import (CHILD, DEFAULT_PORT,      # noqa: E402
                                        LAUNCHD, DesktopSettings)
 from analyzer.desktop.supervisor import (FAILED, RUNNING,        # noqa: E402
@@ -603,3 +605,30 @@ def test_check_now_does_not_block_the_cocoa_loop(panelled, monkeypatch):
     assert launched, "Check Now never launched anything"
     assert panelled.checking is True
     assert "watch" in launched[0][0]
+
+
+def test_every_control_stays_inside_the_window_at_its_smallest(panelled):
+    """The layout is absolute from the top of a HEIGHT-tall window, so a
+    smaller restored frame must resize rather than clip.
+
+    Setting the autosave name before the controls are added shrinks the window
+    first and puts the whole status block — the state dot, the address, Start,
+    Stop and Restart — above the content view's top edge, where it never
+    draws. The symptom is a panel that begins at Open Dashboard, with no error
+    anywhere.
+    """
+    panel = panelled.panel
+    panel.window.setFrame_display_(
+        NSMakeRect(0, 0, panel_mod.WIDTH, panel_mod.MIN_HEIGHT), False)
+    content = panel.window.contentView()
+    height = content.frame().size.height
+
+    for name in ("dot", "state_label", "url_button", "power_button",
+                 "restart_button", "open_button", "port_field",
+                 "schedule_box", "schedule_field", "check_button"):
+        frame = getattr(panel, name).frame()
+        top = frame.origin.y + frame.size.height
+        assert frame.origin.y >= 0, f"{name} sits below the window"
+        assert top <= height, (
+            f"{name} is clipped: its top is {top:.0f} in a {height:.0f}pt "
+            f"content view")
