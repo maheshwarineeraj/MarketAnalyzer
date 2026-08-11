@@ -105,14 +105,24 @@ def _buckets(rows, key: Callable[[SetupRecord, dict], Any]) -> dict[str, Any]:
 
 def _marked(history: ScanHistory, horizon: int, screen: str | None,
             since: str | None) -> list[tuple[SetupRecord, dict[str, Any]]]:
-    setups = history.setups(screen=screen, since=since, with_marks=True,
-                            limit=100000)
+    """The marked setups one screen named, at one horizon.
+
+    One screen, because the screens overlap: every Nifty 50 constituent is
+    also in Nifty 500, so a day both were scanned contributes the same setup
+    twice — the same symbol, the same bar, the same forward return — and the
+    duplicates land in whichever splits that name belongs to. The sample
+    grows without the evidence growing, which is the one failure this module
+    cannot afford. Falls back to the newest screen archived.
+    """
+    setups = history.setups(screen=screen or history.default_screen(),
+                            since=since, with_marks=True, limit=100000)
     return [(s, s.marks[horizon]) for s in setups if horizon in s.marks]
 
 
 def analyse(history: ScanHistory, horizon: int = 20, screen: str | None = None,
             since: str | None = None) -> dict[str, Any]:
     """Every split the open questions in the framework need to be settled."""
+    screen = screen or history.default_screen()
     rows = _marked(history, horizon, screen, since)
     result: dict[str, Any] = {
         "horizon": horizon,

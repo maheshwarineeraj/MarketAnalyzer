@@ -55,6 +55,8 @@ app = FastAPI(title=__app_name__, version=__version__, docs_url="/api/docs")
 
 _scans: dict[str, dict[str, Any]] = {}
 _ipo_scans: dict[str, dict[str, Any]] = {}
+#: In-flight `analyzer watch` runs, same shape and lifetime as _scans.
+_watches: dict[str, dict[str, Any]] = {}
 _lock = threading.Lock()
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -659,6 +661,69 @@ def api_simulate(body: SimulateIn,
 # Alerts and the watchlist
 # ---------------------------------------------------------------------------
 
+class WatchIn(BaseModel):
+    screen: str | None = None
+    no_cache: bool = False
+    scan: bool = True
+
+
+def _run_watch(watch_id: str, body: WatchIn, ctx: ProfileContext) -> None:
+    def progress(stage: str) -> None:
+        with _lock:
+            run = _watches.get(watch_id)
+            if run:
+                run["stage"] = stage
+
+    try:
+        out = alert_service.run(
+            ctx, screen=body.screen, use_cache=not body.no_cache,
+            run_scan=body.scan, progress=progress)
+        with _lock:
+            _watches[watch_id].update(
+                status="done", stage="Done", result=_jsonable(out),
+                finished=datetime.now().isoformat(timespec="seconds"))
+    except Exception as exc:
+        log.exception("watch failed")
+        with _lock:
+            _watches[watch_id].update(status="error", stage="Failed",
+                                      error=str(exc))
+
+
+@app.post("/api/watch")
+def api_watch(body: WatchIn, user: User = Depends(current_user),
+              ctx: ProfileContext = Depends(current_context)) -> dict:
+    """Run the unprompted check now.
+
+    A full check scans the universe, so this returns immediately and the UI
+    polls — the same shape as /api/scan, for the same reason.
+    """
+    watch_id = uuid.uuid4().hex[:12]
+    with _lock:
+        # One at a time per profile. A second run would duplicate the scan and
+        # race the first one writing the alert file.
+        for run in _watches.values():
+            if run["status"] == "running" and run["profile_id"] == ctx.profile_id:
+                raise HTTPException(409, "A check is already running")
+        _watches[watch_id] = {
+            "id": watch_id, "user_id": user.id, "profile_id": ctx.profile_id,
+            "status": "running", "stage": "Starting",
+            "started": datetime.now().isoformat(timespec="seconds"),
+        }
+    threading.Thread(target=_run_watch, daemon=True,
+                     args=(watch_id, body, ctx)).start()
+    return {"watch_id": watch_id}
+
+
+@app.get("/api/watch/{watch_id}")
+def api_watch_status(watch_id: str,
+                     user: User = Depends(current_user)) -> JSONResponse:
+    with _lock:
+        run = _watches.get(watch_id)
+    if run is None or run.get("user_id") != user.id:
+        raise HTTPException(404, "No such check")
+    return JSONResponse(_jsonable(run))
+
+
 @app.get("/api/alerts")
 def api_alerts(limit: int = 50, unread: bool = False,
                ctx: ProfileContext = Depends(current_context)) -> JSONResponse:
@@ -669,7 +734,32 @@ def api_alerts(limit: int = 50, unread: bool = False,
                    sorted(rows, key=lambda a: a.created_at or "", reverse=True)],
         "summary": store.summary(),
         "settings": alert_service.settings(ctx.config),
+        "schedule": _schedule_state(),
     }))
+
+
+def _schedule_state() -> dict[str, Any]:
+    """What the desktop app has set up, if anything.
+
+    Read-only from here. The launchd agent belongs to this Mac rather than to
+    a profile, and only the app can install it — a dashboard that could be
+    open on a second machine has no business claiming otherwise.
+    """
+    try:
+        from ..desktop import launchagent
+        from ..desktop.settings import DesktopSettings
+        s = DesktopSettings.load()
+        return {
+            "available": True,
+            "enabled": bool(s.scheduled_checks),
+            "times": list(s.schedule),
+            "installed": launchagent.is_installed(launchagent.SCHEDULE_LABEL),
+            "loaded": launchagent.is_loaded(launchagent.SCHEDULE_LABEL),
+        }
+    except Exception:
+        # No desktop extra installed, or not macOS. The rest of the page works.
+        return {"available": False, "enabled": False, "times": [],
+                "installed": False, "loaded": False}
 
 
 @app.post("/api/alerts/read")
@@ -717,7 +807,9 @@ def api_history_scans(screen: str | None = None, limit: int = 60,
     return JSONResponse(_jsonable({
         "scans": [s.to_dict() for s in
                   history.scans(screen=screen, limit=limit, since=since)],
-        "counts": history.counts(),
+        "counts": history.counts(screen=screen),
+        # Unfiltered, because this is what the screen picker is built from.
+        "screens": history.screens(),
         "settings": history_service.settings(ctx.config),
     }))
 
@@ -764,10 +856,10 @@ def api_history_streaks(screen: str | None = None, lookback: int = 20,
 
 
 @app.get("/api/history/regime")
-def api_history_regime(limit: int = 120,
+def api_history_regime(limit: int = 120, screen: str | None = None,
                        ctx: ProfileContext = Depends(current_context)) -> JSONResponse:
     return JSONResponse(_jsonable(
-        history_compare.regime_series(_history(ctx), limit=limit)))
+        history_compare.regime_series(_history(ctx), limit=limit, screen=screen)))
 
 
 @app.get("/api/history/performance")

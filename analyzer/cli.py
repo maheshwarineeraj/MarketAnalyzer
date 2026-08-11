@@ -639,8 +639,9 @@ def cmd_history_list(args) -> int:
     console.print()
     console.print(t)
 
-    c = history.counts()
-    console.print(f"\n[dim]{c['scans']} scans · {c['setups']} setups · "
+    c = history.counts(screen=args.screen)
+    scope = f" on {args.screen}" if args.screen else ""
+    console.print(f"\n[dim]{c['scans']} scans{scope} · {c['setups']} setups · "
                   f"{c['marks']} forward marks · {c['pending']} still to mark"
                   f"[/dim]")
     return 0
@@ -690,7 +691,8 @@ def cmd_history_diff(args) -> int:
 
 def cmd_history_streaks(args) -> int:
     ctx, history = _history_ctx(args)
-    rows = history_compare.streaks(history, screen=args.screen,
+    screen = args.screen or history.default_screen()
+    rows = history_compare.streaks(history, screen=screen,
                                    lookback=args.lookback)
     if not rows:
         console.print("[dim]Nothing archived yet. Run a scan.[/dim]")
@@ -710,14 +712,16 @@ def cmd_history_streaks(args) -> int:
                   r["first_seen"], r.get("sector") or "")
     console.print()
     console.print(t)
-    console.print("\n[dim]Run is consecutive appearances counting back from the "
-                  "newest archived scan. Grades read oldest to newest.[/dim]")
+    console.print(f"\n[dim]{screen} · run is consecutive appearances counting "
+                  "back from the newest archived scan. Grades read oldest to "
+                  "newest.[/dim]")
     return 0
 
 
 def cmd_history_regime(args) -> int:
     ctx, history = _history_ctx(args)
-    series = history_compare.regime_series(history, limit=args.limit)
+    series = history_compare.regime_series(history, limit=args.limit,
+                                           screen=args.screen)
     if not series:
         console.print("[dim]Nothing archived yet. Run a scan.[/dim]")
         return 0
@@ -792,6 +796,7 @@ def cmd_history_performance(args) -> int:
     console.print()
     console.print(Panel(
         f"[bold]{a['n']}[/bold] setups marked at +{a['horizon']} sessions"
+        + (f" on {a['screen']}" if a.get("screen") else "")
         + (f" · {a['coverage']['scans']} scans from {a['coverage']['from']} "
            f"to {a['coverage']['to']}" if a.get("coverage") else ""),
         title="[bold]SHADOW PERFORMANCE[/bold]", border_style="dim"))
@@ -1121,6 +1126,8 @@ def main(argv: list[str] | None = None) -> int:
     hk.set_defaults(func=cmd_history_streaks)
 
     hg = hs.add_parser("regime", help="Layer 0 over time")
+    hg.add_argument("--screen",
+                    help="whose setup counts to draw beside the regime")
     hg.add_argument("--limit", type=int, default=60)
     hg.set_defaults(func=cmd_history_regime)
 

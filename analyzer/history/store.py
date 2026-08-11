@@ -448,6 +448,34 @@ class ScanHistory:
         found = self.scans(screen=screen, limit=1)
         return found[0] if found else None
 
+    def screens(self) -> list[dict[str, Any]]:
+        """Every screen the archive holds, most recently scanned first.
+
+        Two screens are two universes, not two samples of one: Nifty 50's
+        constituents are all inside Nifty 500, so a scan of each on the same
+        day names the same stock twice. Anything that counts, averages or
+        follows a name over time has to pick one, and this is the list it
+        picks from.
+        """
+        with self._conn() as c:
+            rows = c.execute(
+                "SELECT screen, MAX(screen_label) AS label, COUNT(*) AS scans, "
+                "MIN(scan_date) AS first_scan, MAX(scan_date) AS latest_scan "
+                "FROM scans GROUP BY screen ORDER BY latest_scan DESC, scans DESC")
+            return [{"screen": r["screen"], "label": r["label"] or r["screen"],
+                     "scans": r["scans"], "first_scan": r["first_scan"],
+                     "latest_scan": r["latest_scan"]} for r in rows]
+
+    def default_screen(self) -> str | None:
+        """The screen of the newest archived scan, or None if empty.
+
+        What every screen-scoped analysis falls back to when the caller did
+        not name one — the alternative is pooling, which is wrong rather than
+        merely broad.
+        """
+        newest = self.latest()
+        return newest.screen if newest else None
+
     def result(self, scan_rowid: int) -> dict | None:
         """The full archived result, or None if it was pruned."""
         with self._conn() as c:
@@ -527,18 +555,24 @@ class ScanHistory:
                 "ORDER BY scan_date ASC LIMIT ?", (limit,)))
         return [self._setup_record(r) for r in rows]
 
-    def counts(self) -> dict[str, int]:
+    def counts(self, screen: str | None = None) -> dict[str, int]:
+        """Row counts, for one screen or for the whole archive."""
+        on_screen = " AND screen = ?" if screen else ""
+        args: tuple[Any, ...] = (screen,) if screen else ()
         with self._conn() as c:
+            def count(sql: str, *extra: Any) -> int:
+                return c.execute(sql, (*extra, *args)).fetchone()[0]
             return {
-                "scans": c.execute("SELECT COUNT(*) FROM scans").fetchone()[0],
-                "setups": c.execute(
-                    "SELECT COUNT(*) FROM setups WHERE kind = ?",
-                    (SETUP,)).fetchone()[0],
-                "near_misses": c.execute(
-                    "SELECT COUNT(*) FROM setups WHERE kind = ?",
-                    (NEAR_MISS,)).fetchone()[0],
-                "marks": c.execute("SELECT COUNT(*) FROM marks").fetchone()[0],
-                "pending": c.execute(
-                    "SELECT COUNT(*) FROM setups WHERE marked_to IS NULL"
-                ).fetchone()[0],
+                "scans": count(f"SELECT COUNT(*) FROM scans WHERE 1=1{on_screen}"),
+                "setups": count(
+                    f"SELECT COUNT(*) FROM setups WHERE kind = ?{on_screen}", SETUP),
+                "near_misses": count(
+                    f"SELECT COUNT(*) FROM setups WHERE kind = ?{on_screen}",
+                    NEAR_MISS),
+                "marks": count(
+                    "SELECT COUNT(*) FROM marks JOIN setups"
+                    " ON setups.id = marks.setup_rowid WHERE 1=1"
+                    + (" AND setups.screen = ?" if screen else "")),
+                "pending": count("SELECT COUNT(*) FROM setups"
+                                 f" WHERE marked_to IS NULL{on_screen}"),
             }

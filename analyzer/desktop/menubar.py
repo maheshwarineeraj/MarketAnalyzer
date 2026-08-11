@@ -58,6 +58,9 @@ class AnalyzerMenuBar(rumps.App):
                          template=True, quit_button=None)
         self._reported = ""
         self._open_when_up = False
+        #: A check is running in its own process; both surfaces grey out
+        #: their button while it is, so a slow scan cannot be started twice.
+        self.checking = False
         self.feed = AlertFeed()
         self._ticks = 0.0
         self.panel = ControlPanel(self)
@@ -106,8 +109,9 @@ class AnalyzerMenuBar(rumps.App):
             self.restart_item,
             None,
             self.port_item,
+            self.schedule_item,
             ("Settings", [self.background_item, self.autostart_item,
-                          self.open_browser_item, self.schedule_item]),
+                          self.open_browser_item]),
             self.login_item,
             None,
             rumps.MenuItem("View Server Log", self.on_log),
@@ -329,6 +333,32 @@ class AnalyzerMenuBar(rumps.App):
         self.supervisor.sync_schedule()
         self._sync()
 
+    def set_schedule(self, text: str) -> None:
+        """Apply times typed as "16:00, 09:00".
+
+        Anything unparseable is dropped by the settings coercion rather than
+        rejected wholesale, and an entry that leaves nothing valid falls back
+        to the default — a typo should cost a time, never the schedule.
+        """
+        wanted = [t.strip() for t in str(text).replace(";", ",").split(",")
+                  if t.strip()]
+        self.settings.update(schedule=wanted)
+        self.supervisor.sync_schedule()
+        self._sync()
+
+    def checks_summary(self) -> str:
+        """One line on the state of the unprompted check, for both surfaces."""
+        if self.checking:
+            return "Checking…"
+        unread = self.feed.unread
+        latest = (self.feed.summary.get("latest") or "").replace("T", " ")[:16]
+        if not latest:
+            return "Never run" if not self.settings.scheduled_checks else \
+                   "Scheduled — not run yet"
+        if unread:
+            return f"{unread} unread · last check {latest}"
+        return f"No unread alerts · last check {latest}"
+
     def on_check_now(self, _sender) -> None:
         """Run `analyzer watch` without blocking the Cocoa loop.
 
@@ -336,6 +366,7 @@ class AnalyzerMenuBar(rumps.App):
         bar, so this is fire-and-forget: the run writes to the alert file and
         the next poll picks it up, exactly as a scheduled run does.
         """
+        self.checking = True
         self.check_now_item.title = "Checking…"
         self._enable(self.check_now_item, False, self.on_check_now)
         subprocess.Popen(self.supervisor.watch_command(),
@@ -346,6 +377,7 @@ class AnalyzerMenuBar(rumps.App):
 
     def _check_finished(self, sender) -> None:
         sender.stop()
+        self.checking = False
         self.check_now_item.title = "Check Now"
         self._enable(self.check_now_item, True, self.on_check_now)
         self.feed.refresh(self._ticks, force=True)

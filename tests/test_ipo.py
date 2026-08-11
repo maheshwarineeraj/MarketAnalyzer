@@ -889,3 +889,44 @@ def test_unfilled_signal_is_closed_without_an_entry(tmp_path):
     assert store.open_trades("shadow") == []
     assert store.pending_signals("shadow") == []
     assert len(store.all_trades()) == 1
+
+
+# ---------------------------------------------------------------------------
+# Web payloads
+# ---------------------------------------------------------------------------
+
+def test_every_facts_route_returns_a_complete_editor_payload(tmp_path, cfg):
+    """`form` and `event_types` describe the editor, not the symbol.
+
+    The facts editor replaces its state from whatever a call returns, so a
+    response missing either field blanked every input and emptied the unlock
+    dropdown — the save reported success and the form disappeared. Only the GET
+    carried them originally; save, fetch and add-unlock did not.
+    """
+    from fastapi.testclient import TestClient
+    from analyzer.auth import User
+    from analyzer.core.context import build_context
+    from analyzer.web import app as appmod
+    from analyzer.web.deps import current_context, current_user
+
+    ctx = build_context(1, 1, "t", tmp_path, {}, cfg)
+    appmod.app.dependency_overrides[current_context] = lambda: ctx
+    appmod.app.dependency_overrides[current_user] = lambda: User(
+        id=1, username="t", display_name="t", is_admin=True,
+        created_at="", last_login_at=None)
+    try:
+        c = TestClient(appmod.app)
+        responses = {
+            "get": c.get("/api/ipo/facts/ABC"),
+            "save": c.put("/api/ipo/facts/ABC", json={"values": {"issue_price": 100}}),
+            "fetch": c.post("/api/ipo/facts/ABC/fetch"),
+            "unlock": c.post("/api/ipo/unlocks/ABC", json={
+                "event_type": "anchor_t1", "unlock_date": "2026-09-05"}),
+        }
+        for name, r in responses.items():
+            assert r.status_code == 200, name
+            body = r.json()
+            assert body.get("form"), f"{name} returned no form — the editor blanks"
+            assert body.get("event_types"), f"{name} returned no event_types"
+    finally:
+        appmod.app.dependency_overrides.clear()

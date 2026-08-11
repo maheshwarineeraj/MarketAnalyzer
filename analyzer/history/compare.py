@@ -158,7 +158,13 @@ def streaks(history: ScanHistory, screen: str | None = None,
     was run that day — cannot be distinguished from a name that dropped out,
     so the streak is over the scans that exist and is reported alongside how
     many that was.
+
+    One screen only, the newest archived when the caller names none. Pooling
+    them counts a session twice for a name both screens hold, and reads a
+    Nifty 500 name as having dropped out on a day only Nifty 50 was run —
+    two ways of reporting staying power a name does not have.
     """
+    screen = screen or history.default_screen()
     scans = history.scans(screen=screen, limit=lookback)
     if not scans:
         return []
@@ -190,14 +196,20 @@ def streaks(history: ScanHistory, screen: str | None = None,
     return out
 
 
-def regime_series(history: ScanHistory, limit: int = 120) -> list[dict[str, Any]]:
+def regime_series(history: ScanHistory, limit: int = 120,
+                  screen: str | None = None) -> list[dict[str, Any]]:
     """Layer 0 over time, one point per scanned session.
 
     Layer 0 gates everything below it, so a run of scans returning nothing is
     usually the regime and not a fault. That is only visible as a series.
+
+    The regime is the same for every screen, so pooling them is right for the
+    regime itself — but the setup counts carried alongside it are not, and
+    without a screen each date's come from whichever of its scans was
+    archived first. Name one whenever those counts are being read.
     """
     seen: dict[str, dict[str, Any]] = {}
-    for s in history.scans(limit=limit * 2):
+    for s in history.scans(screen=screen, limit=limit * 2):
         # One screen's scan is enough per date; Layer 0 does not vary by screen.
         if s.scan_date in seen:
             continue

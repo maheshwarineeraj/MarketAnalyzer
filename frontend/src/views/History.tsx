@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  api, ApiError, type ArchivedScan, type ArchivedSetup, type DiffEntry,
-  type RegimePoint, type ScanDiff, type ShadowAnalysis, type ShadowStats,
-  type Streak,
+  api, ApiError, type ArchivedScan, type ArchivedScreen, type ArchivedSetup,
+  type DiffEntry, type RegimePoint, type ScanDiff, type ShadowAnalysis,
+  type ShadowStats, type Streak,
 } from "../lib/api";
 import {
   Badge, Card, DataTable, Empty, Note, Spinner, Stat, Term, type Column,
@@ -29,21 +29,32 @@ type Tab = "timeline" | "changes" | "streaks" | "performance";
 export function History() {
   const [tab, setTab] = useState<Tab>("timeline");
   const [scans, setScans] = useState<ArchivedScan[] | null>(null);
+  const [screens, setScreens] = useState<ArchivedScreen[]>([]);
+  // Null until the archive names one. Every panel below is scoped to it:
+  // Nifty 50 sits inside Nifty 500, so a name both screens hold would be
+  // counted twice by anything that pools them.
+  const [screen, setScreen] = useState<string | null>(null);
   const [counts, setCounts] = useState({ scans: 0, setups: 0, marks: 0, pending: 0 });
   const [error, setError] = useState("");
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (want: string | null) => {
     try {
-      const d = await api.historyScans();
+      const d = await api.historyScans(want ?? undefined);
+      setScreens(d.screens ?? []);
       setScans(d.scans);
       setCounts(d.counts);
+      // Unfiltered, the newest scan is the newest of any screen — the same
+      // screen the API falls back to, so the two agree on the first render.
+      if (want === null && d.scans.length) setScreen(d.scans[0].screen);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Could not load the archive");
       setScans([]);
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(screen); }, [load, screen]);
+
+  const current = screens.find((s) => s.screen === screen);
 
   return (
     <>
@@ -54,6 +65,16 @@ export function History() {
             Every past scan, what changed between them, and how the picks did
           </div>
         </div>
+        {screens.length > 1 && (
+          <div className="topbar-actions">
+            <select value={screen ?? ""} style={{ width: 190 }}
+                    onChange={(e) => setScreen(e.target.value)}>
+              {screens.map((s) => (
+                <option key={s.screen} value={s.screen}>{s.label}</option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
       <div className="page">
@@ -72,7 +93,8 @@ export function History() {
          ) : (
           <>
             <div className="grid" style={{ marginBottom: 16 }}>
-              <Stat label="Scans archived" value={counts.scans} />
+              <Stat label="Scans archived" value={counts.scans}
+                    sub={current ? `of ${current.label}` : undefined} />
               <Stat label="Setups tracked" value={counts.setups} />
               <Stat label="Forward marks" value={counts.marks} />
               <Stat label="Awaiting sessions" value={counts.pending}
@@ -89,10 +111,14 @@ export function History() {
                 ))}
             </div>
 
-            {tab === "timeline" && <Timeline scans={scans} />}
-            {tab === "changes" && <Changes />}
-            {tab === "streaks" && <Streaks />}
-            {tab === "performance" && <Performance />}
+            {screen && (
+              <>
+                {tab === "timeline" && <Timeline scans={scans} screen={screen} />}
+                {tab === "changes" && <Changes screen={screen} />}
+                {tab === "streaks" && <Streaks screen={screen} />}
+                {tab === "performance" && <Performance screen={screen} />}
+              </>
+            )}
           </>
         )}
       </div>
@@ -102,14 +128,16 @@ export function History() {
 
 /* ---------------- timeline ---------------- */
 
-function Timeline({ scans }: { scans: ArchivedScan[] }) {
+function Timeline({ scans, screen }: { scans: ArchivedScan[]; screen: string }) {
   const [regime, setRegime] = useState<RegimePoint[] | null>(null);
   const [open, setOpen] = useState<ArchivedScan | null>(null);
   const [setups, setSetups] = useState<ArchivedSetup[] | null>(null);
 
   useEffect(() => {
-    api.historyRegime().then(setRegime).catch(() => setRegime([]));
-  }, []);
+    setRegime(null);
+    api.historyRegime(120, screen).then(setRegime).catch(() => setRegime([]));
+  }, [screen]);
+  useEffect(() => { setOpen(null); }, [screen]);
   useEffect(() => {
     if (!open) return;
     setSetups(null);
@@ -120,8 +148,6 @@ function Timeline({ scans }: { scans: ArchivedScan[] }) {
   const cols: Column<ArchivedScan>[] = [
     { key: "scan_date", label: "Bar date", sort: (r) => r.scan_date,
       render: (r) => <b>{r.scan_date}</b> },
-    { key: "screen_label", label: "Screen", sort: (r) => r.screen_label,
-      render: (r) => r.screen_label },
     { key: "regime_state", label: "Regime", sort: (r) => r.regime_state ?? "",
       render: (r) => r.regime_state
         ? <Badge tone={REGIME_TONE[r.regime_state] ?? "neutral"} soft>
@@ -262,15 +288,17 @@ function SetupTable({ setups }: { setups: ArchivedSetup[] }) {
 
 /* ---------------- changes ---------------- */
 
-function Changes() {
+function Changes({ screen }: { screen: string }) {
   const [d, setD] = useState<ScanDiff | null>(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    api.historyDiff().then(setD)
+    setD(null);
+    setError("");
+    api.historyDiff(undefined, screen).then(setD)
       .catch((e) => setError(e instanceof ApiError ? e.message
         : "Could not compare the last two scans"));
-  }, []);
+  }, [screen]);
 
   if (error) return <Card><Note tone="fail">{error}</Note></Card>;
   if (!d) return <Card><Spinner /></Card>;
@@ -355,18 +383,20 @@ function DiffList({ title, rows, tone, note }: {
 
 /* ---------------- streaks ---------------- */
 
-function Streaks() {
+function Streaks({ screen }: { screen: string }) {
   const [rows, setRows] = useState<Streak[] | null>(null);
   useEffect(() => {
-    api.historyStreaks().then(setRows).catch(() => setRows([]));
-  }, []);
+    setRows(null);
+    api.historyStreaks(screen).then(setRows).catch(() => setRows([]));
+  }, [screen]);
 
   if (!rows) return <Card><Spinner /></Card>;
   if (!rows.length) {
     return (
       <Card>
         <Empty icon="clock" title="Not enough scans yet">
-          Staying power needs at least two archived scans to mean anything.
+          Staying power needs at least two archived scans of this screen to
+          mean anything.
         </Empty>
       </Card>
     );
@@ -401,8 +431,8 @@ function Streaks() {
       <DataTable rows={rows} cols={cols} rowKey={(r) => r.symbol}
                  initialSort={{ key: "streak", asc: false }} />
       <p className="muted" style={{ fontSize: 12.5, marginTop: 10 }}>
-        Run counts consecutive appearances back from the newest archived scan;
-        grades read oldest to newest.
+        Run counts consecutive appearances back from the newest archived scan
+        of this screen; grades read oldest to newest.
       </p>
     </Card>
   );
@@ -410,14 +440,14 @@ function Streaks() {
 
 /* ---------------- performance ---------------- */
 
-function Performance() {
+function Performance({ screen }: { screen: string }) {
   const [horizon, setHorizon] = useState(20);
   const [a, setA] = useState<ShadowAnalysis | null>(null);
 
   useEffect(() => {
     setA(null);
-    api.historyPerformance(horizon).then(setA).catch(() => setA(null));
-  }, [horizon]);
+    api.historyPerformance(horizon, screen).then(setA).catch(() => setA(null));
+  }, [horizon, screen]);
 
   if (!a) return <Card><Spinner /></Card>;
   const horizons = a.horizons?.length ? a.horizons : [5, 10, 20];
@@ -428,7 +458,7 @@ function Performance() {
         <div className="card-h">
           <h3>Shadow performance</h3>
           <div className="sub">
-            Every setup the scanner named, traded or not
+            Every setup this screen named, traded or not
           </div>
         </div>
         <div className="tabs" style={{ marginBottom: 10 }}>

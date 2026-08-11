@@ -377,6 +377,10 @@ export interface Streak extends DiffEntry {
   streak: number; appearances: number; of_scans: number;
   first_seen: string; grades: string;
 }
+export interface ArchivedScreen {
+  screen: string; label: string; scans: number;
+  first_scan: string; latest_scan: string;
+}
 export interface RegimePoint {
   date: string; regime: string | null; label: string | null;
   vix: number | null; nifty_close: number | null;
@@ -430,6 +434,16 @@ export interface WatchEntry {
   blocked_by?: string | null; needs?: string | null; distance?: number | null;
   was_blocked_by?: string | null; was_needing?: string | null;
   was_distance?: number | null; scan_date?: string;
+}
+export interface ScheduleState {
+  available: boolean; enabled: boolean; times: string[];
+  installed: boolean; loaded: boolean;
+}
+export interface WatchRun {
+  id: string; status: "running" | "done" | "error"; stage: string;
+  started: string; finished?: string; error?: string;
+  result?: { new: number; notified: number; screen: string;
+             stages: Record<string, string>; warnings: string[] };
 }
 export interface WatchlistPayload {
   watchlist: WatchEntry[];
@@ -549,7 +563,7 @@ export const api = {
   journalStats: () => get<Analysis>("/api/journal/stats"),
 
   historyScans: (screen?: string, limit = 60) =>
-    get<{ scans: ArchivedScan[];
+    get<{ scans: ArchivedScan[]; screens: ArchivedScreen[];
           counts: { scans: number; setups: number; marks: number; pending: number };
           settings: { horizons: number[]; keep_full_results: number } }>(
       `/api/history/scans?limit=${limit}${screen ? `&screen=${screen}` : ""}`),
@@ -562,14 +576,18 @@ export const api = {
   historyStreaks: (screen?: string, lookback = 20) =>
     get<Streak[]>(`/api/history/streaks?lookback=${lookback}${
       screen ? `&screen=${screen}` : ""}`),
-  historyRegime: (limit = 120) =>
-    get<RegimePoint[]>(`/api/history/regime?limit=${limit}`),
+  historyRegime: (limit = 120, screen?: string) =>
+    get<RegimePoint[]>(`/api/history/regime?limit=${limit}${
+      screen ? `&screen=${screen}` : ""}`),
   historyPerformance: (horizon = 20, screen?: string) =>
     get<ShadowAnalysis>(`/api/history/performance?horizon=${horizon}${
       screen ? `&screen=${screen}` : ""}`),
+  runWatch: (screen?: string, scan = true) =>
+    post<{ watch_id: string }>("/api/watch", { screen, scan }),
+  watchStatus: (id: string) => get<WatchRun>(`/api/watch/${id}`),
   alerts: (unread = false, limit = 50) =>
     get<{ alerts: AppAlert[]; summary: AlertSummary;
-          settings: Record<string, unknown> }>(
+          settings: Record<string, unknown>; schedule: ScheduleState }>(
       `/api/alerts?limit=${limit}${unread ? "&unread=true" : ""}`),
   markAlertsRead: () => post<{ marked: number }>("/api/alerts/read", {}),
   watchlist: (screen?: string) =>

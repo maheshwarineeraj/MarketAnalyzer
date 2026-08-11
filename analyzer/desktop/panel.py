@@ -25,12 +25,12 @@ from .. import __app_name__
 from .settings import LAUNCHD
 from .supervisor import FAILED, RUNNING, STARTING, STOPPED, STOPPING
 
-WIDTH, HEIGHT = 470.0, 620.0
-MIN_HEIGHT = 540.0
+WIDTH, HEIGHT = 470.0, 758.0
+MIN_HEIGHT = 670.0
 MARGIN = 22.0
 INNER = WIDTH - 2 * MARGIN
 #: Everything above the log is fixed; the log gets what is left.
-LOG_TOP = 410.0
+LOG_TOP = 548.0
 LOG_BOTTOM = 58.0
 LOG_LINES = 200
 
@@ -73,6 +73,15 @@ class ControlPanelDelegate(NSObject):
 
     def applyPort_(self, _sender):
         self._panel.app.set_port(self._panel.port_field.stringValue())
+
+    def toggleSchedule_(self, _sender):
+        self._panel.app.on_toggle_schedule(None)
+
+    def applySchedule_(self, _sender):
+        self._panel.app.set_schedule(self._panel.schedule_field.stringValue())
+
+    def checkNow_(self, _sender):
+        self._panel.app.on_check_now(None)
 
     def openLog_(self, _sender):
         self._panel.app.on_log(None)
@@ -175,9 +184,28 @@ class ControlPanel:
             "Show this window at launch", "toggleShowAtLaunch:", _top(342, 20))
 
         self._separator(_top(378, 1))
-        self._label("Server log", _top(394, 18), bold=True, width=120)
+        self._label("Checks", _top(392, 18), bold=True, width=120)
+
+        self.schedule_box = self._checkbox(
+            "Run checks on a schedule", "toggleSchedule:", _top(416, 20))
+
+        self._label("At", _top(444, 18), width=24)
+        self.schedule_field = AppKit.NSTextField.alloc().initWithFrame_(
+            NSMakeRect(MARGIN + 28, _top(442, 22), 156, 22))
+        self.schedule_field.setTarget_(self.delegate)
+        self.schedule_field.setAction_("applySchedule:")
+        self._add(self.schedule_field)
+        self._button("Apply", "applySchedule:", MARGIN + 192, _top(443, 24), 76)
+
+        self.check_button = self._button("Check Now", "checkNow:",
+                                         MARGIN, _top(476, 24), 120)
+        self.check_label = self._label("", _top(479, 16), x=MARGIN + 132,
+                                       width=INNER - 132)
+
+        self._separator(_top(516, 1))
+        self._label("Server log", _top(532, 18), bold=True, width=120)
         self._button("Open in Console", "openLog:",
-                     WIDTH - MARGIN - 140, _top(391, 24), 140)
+                     WIDTH - MARGIN - 140, _top(529, 24), 140)
         self._build_log()
 
         reveal = self._button("Reveal Data Folder", "revealData:",
@@ -297,6 +325,12 @@ class ControlPanel:
         self.open_browser_box.setState_(settings.open_browser)
         self.login_box.setState_(settings.open_at_login)
         self.show_panel_box.setState_(settings.show_panel)
+
+        self.schedule_box.setState_(settings.scheduled_checks)
+        if not self._editing(self.schedule_field):
+            self.schedule_field.setStringValue_(", ".join(settings.schedule))
+        self.check_button.setEnabled_(not self.app.checking)
+        self.check_label.setStringValue_(self.app.checks_summary())
 
         if self.visible:
             self._sync_log()

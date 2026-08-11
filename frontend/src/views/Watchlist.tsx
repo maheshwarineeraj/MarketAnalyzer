@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  api, ApiError, type AlertSummary, type AppAlert, type WatchEntry,
-  type WatchlistPayload,
+  api, ApiError, type AlertSummary, type AppAlert, type ScheduleState,
+  type WatchEntry, type WatchlistPayload,
 } from "../lib/api";
 import {
   Badge, Button, Card, DataTable, Empty, Note, Spinner, Stat, type Column,
@@ -26,6 +26,8 @@ export function Watchlist() {
   const [alerts, setAlerts] = useState<AppAlert[] | null>(null);
   const [summary, setSummary] = useState<AlertSummary | null>(null);
   const [watch, setWatch] = useState<WatchlistPayload | null>(null);
+  const [schedule, setSchedule] = useState<ScheduleState | null>(null);
+  const [running, setRunning] = useState<string | null>(null);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
@@ -33,6 +35,7 @@ export function Watchlist() {
       const d = await api.alerts();
       setAlerts(d.alerts);
       setSummary(d.summary);
+      setSchedule(d.schedule ?? null);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Could not load alerts");
       setAlerts([]);
@@ -51,6 +54,34 @@ export function Watchlist() {
     load();
   }
 
+  async function checkNow() {
+    setError("");
+    try {
+      const { watch_id } = await api.runWatch();
+      setRunning("Starting");
+      // A check scans the universe, so it is polled rather than awaited —
+      // the same reason the scanner does not hold its request open.
+      const poll = setInterval(async () => {
+        try {
+          const s = await api.watchStatus(watch_id);
+          setRunning(s.stage);
+          if (s.status !== "running") {
+            clearInterval(poll);
+            setRunning(null);
+            if (s.status === "error") setError(s.error ?? "The check failed");
+            setWatch(null);
+            load();
+          }
+        } catch {
+          clearInterval(poll);
+          setRunning(null);
+        }
+      }, 2000);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Could not start the check");
+    }
+  }
+
   return (
     <>
       <div className="topbar">
@@ -66,6 +97,10 @@ export function Watchlist() {
               Mark all read
             </Button>
           )}
+          <Button variant="primary" icon="play" disabled={!!running}
+                  onClick={checkNow}>
+            {running ? `${running}…` : "Check now"}
+          </Button>
         </div>
       </div>
 
@@ -82,6 +117,8 @@ export function Watchlist() {
           </div>
         )}
 
+        {schedule && <ScheduleCard schedule={schedule} />}
+
         <div className="tabs">
           <button className={`tab ${tab === "alerts" ? "on" : ""}`}
                   onClick={() => setTab("alerts")}>Alerts</button>
@@ -96,16 +133,60 @@ export function Watchlist() {
   );
 }
 
+function ScheduleCard({ schedule }: { schedule: ScheduleState }) {
+  if (!schedule.available) {
+    return (
+      <Card>
+        <div className="card-h">
+          <h3>Scheduled checks</h3>
+          <div className="sub">Not available on this machine</div>
+        </div>
+        <p className="muted" style={{ fontSize: 12.5, margin: 0 }}>
+          Scheduling needs the macOS desktop app. <b>Check now</b> above still
+          runs one immediately, and <code>analyzer watch</code> works anywhere.
+        </p>
+      </Card>
+    );
+  }
+  const on = schedule.enabled && schedule.loaded;
+  return (
+    <Card>
+      <div className="card-h">
+        <h3>
+          <Badge tone={on ? "pass" : "neutral"} soft>
+            {on ? "on" : "off"}
+          </Badge>{" "}
+          Scheduled checks
+        </h3>
+        <div className="sub">
+          {on ? `Runs at ${schedule.times.join(", ")}`
+              : "Nothing runs on its own"}
+        </div>
+      </div>
+      <p className="muted" style={{ fontSize: 12.5, margin: 0 }}>
+        The schedule belongs to this Mac rather than to a profile, so it is set
+        in the desktop app — its control panel window has a <b>Checks</b>{" "}
+        section with the switch, the times and its own Check Now button. This
+        page shows what it is currently set to.
+        {schedule.enabled && !schedule.loaded && (
+          <> The switch is on but no launchd job is loaded — open the desktop
+          app once to register it.</>
+        )}
+      </p>
+    </Card>
+  );
+}
+
 function Alerts({ alerts }: { alerts: AppAlert[] | null }) {
   if (alerts === null) return <Card><Spinner /></Card>;
   if (!alerts.length) {
     return (
       <Card>
         <Empty icon="bell" title="Nothing to report">
-          Alerts come from <b>analyzer watch</b> — the check that runs without
-          being asked. Turn on <b>Scheduled Checks</b> in the desktop app, or
-          run it by hand, and anything worth knowing about shows up here.
-          Nothing fires twice, so a trigger you have already seen stays quiet.
+          Press <b>Check now</b> above to run one immediately, or turn on
+          <b>{" "}Scheduled checks</b> in the desktop app to have it happen on
+          its own. Anything worth knowing about shows up here — and nothing
+          fires twice, so a trigger you have already seen stays quiet.
         </Empty>
       </Card>
     );

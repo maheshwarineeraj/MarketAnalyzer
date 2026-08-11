@@ -518,3 +518,88 @@ def test_no_resolvable_profile_costs_the_badge_not_the_menu(tmp_path):
     assert feed.refresh(now=0.0, force=True) is False
     assert feed.badge == ""
     assert feed.unread == 0
+
+
+def test_the_restart_button_actually_restarts(panelled):
+    """Restart through the UI, driven only by the timer the app really uses.
+
+    Restart is asynchronous — the click stops the server and the *next* tick
+    is what starts it again. A test that drives `tick()` in a tight loop of
+    its own proves the supervisor works and says nothing about whether the
+    app's own poll ever gets there, which is the half a user actually sees.
+    """
+    app = panelled
+    app.supervisor.start()
+    for _ in range(200):
+        if app.supervisor.tick() == RUNNING:
+            break
+        time.sleep(0.05)
+    assert app.supervisor.state == RUNNING
+    first = app.supervisor._pid
+
+    app.panel.delegate.restart_(None)   # the button, not the supervisor
+
+    for _ in range(400):
+        app._on_tick(None)            # the two-second timer, sped up
+        if app.supervisor.state == RUNNING and app.supervisor._pid != first:
+            break
+        time.sleep(0.05)
+
+    assert app.supervisor.state == RUNNING, \
+        f"never came back up: {app.supervisor.state} {app.supervisor.error}"
+    assert app.supervisor._pid != first, "restart left the original process"
+
+
+def test_the_panel_carries_the_schedule_controls(panelled):
+    """The switch for the whole feature has to be in the window the user
+    keeps open, not only in a menu bar submenu they never found."""
+    panel = panelled.panel
+    assert panel.schedule_box is not None
+    assert panel.schedule_field is not None
+    assert panel.check_button is not None
+
+
+def test_the_panel_schedule_switch_installs_and_removes_the_agent(
+        panelled, monkeypatch):
+    calls = []
+    monkeypatch.setattr(panelled.supervisor, "install_schedule",
+                        lambda: calls.append("install"))
+    monkeypatch.setattr(launchagent, "uninstall", lambda label: calls.append(label))
+
+    panelled.panel.delegate.toggleSchedule_(None)
+    assert panelled.settings.scheduled_checks is True
+    assert calls == ["install"]
+
+    panelled.panel.delegate.toggleSchedule_(None)
+    assert panelled.settings.scheduled_checks is False
+    assert calls[-1] == launchagent.SCHEDULE_LABEL
+
+
+def test_times_typed_into_the_panel_are_parsed_and_persisted(panelled, monkeypatch):
+    monkeypatch.setattr(panelled.supervisor, "sync_schedule", lambda: None)
+    panelled.panel.schedule_field.setStringValue_("16:05, 09:15")
+    panelled.panel.delegate.applySchedule_(None)
+    assert panelled.settings.schedule == ["16:05", "09:15"]
+
+    reloaded = DesktopSettings.load(panelled.settings.path)
+    assert reloaded.schedule == ["16:05", "09:15"]
+
+
+def test_a_typo_in_the_times_costs_that_time_and_not_the_schedule(
+        panelled, monkeypatch):
+    monkeypatch.setattr(panelled.supervisor, "sync_schedule", lambda: None)
+    panelled.panel.schedule_field.setStringValue_("16:05, banana, 09:15")
+    panelled.panel.delegate.applySchedule_(None)
+    assert panelled.settings.schedule == ["16:05", "09:15"]
+
+
+def test_check_now_does_not_block_the_cocoa_loop(panelled, monkeypatch):
+    """A scan takes minutes. Waiting on it in the callback would freeze the
+    whole menu bar, not just this app."""
+    launched = []
+    monkeypatch.setattr("analyzer.desktop.menubar.subprocess.Popen",
+                        lambda *a, **k: launched.append(a) or None)
+    panelled.panel.delegate.checkNow_(None)
+    assert launched, "Check Now never launched anything"
+    assert panelled.checking is True
+    assert "watch" in launched[0][0]
